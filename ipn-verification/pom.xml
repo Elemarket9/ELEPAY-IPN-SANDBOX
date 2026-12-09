@@ -33,7 +33,7 @@
         <configuration><skip>true</skip></configuration>
       </plugin>
       <plugin>
-        <groupId>org.codehaus.mojo</groupId><artifactId>exec-maven-plugin</artifactId><version>3.5.0</version>
+        <groupId>org.codehaus.mojo</groupId><artifactId>exec-maven-plugin</artifactId><version>3.8.0</version>
         <executions><execution><id>postgres-verification</id><phase>verify</phase><goals><goal>exec</goal></goals>
           <configuration><executable>bash</executable><workingDirectory>${project.basedir}/..</workingDirectory>
             <arguments><argument>scripts/run-postgres.sh</argument></arguments>
