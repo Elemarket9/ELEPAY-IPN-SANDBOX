@@ -2,5 +2,11 @@ target/
 .idea/
 *.iml
 .env
+sandbox/*.env
+sandbox-data/
 *.key
 *.pem
+*.p12
+*.pk8
+*.spki
+*.pass
