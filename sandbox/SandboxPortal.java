@@ -465,9 +465,10 @@ public final class SandboxPortal {
         String msgId = "SBX" + UUID.randomUUID().toString().replace("-", "").substring(0, 20);
         String endId = "END" + msgId.substring(3, 15), txId = "TX" + msgId.substring(3, 15);
         String day = now.atZone(ZoneId.of("Africa/Accra")).toLocalDate().toString();
-        String secBlock = !branch
-            ? "<Channel>DIGITAL</Channel><PayeeAddedAt>UNKNOWN</PayeeAddedAt>"
+        BranchSec branchSec = !branch
+            ? new BranchSec("<Channel>DIGITAL</Channel><PayeeAddedAt>UNKNOWN</PayeeAddedAt>", null)
             : branchSecurity(keysDir, signedIvsp, sender, receiver, uetr, new BigDecimal(amount), fromAcct, toAcct, ghanaCard, now);
+        String secBlock = branchSec.xml();
         String creditXml = isoDoc(IsoProfile.CREDIT, "FIToFICstmrCdtTrf",
             "<GrpHdr><MsgId>" + msgId + "</MsgId><CreDtTm>" + now + "</CreDtTm><NbOfTxs>1</NbOfTxs>" +
             "<CtrlSum>" + amount + "</CtrlSum><TtlIntrBkSttlmAmt Ccy=\"GHS\">" + amount + "</TtlIntrBkSttlmAmt>" +
@@ -518,8 +519,10 @@ public final class SandboxPortal {
         Matcher pm = PROOF_B64.matcher(new String(proofReply.body(), StandardCharsets.UTF_8));
         boolean proofVerified = false;
         String proofVerdict = "missing";
+        String proofBase64 = null;
         if (pm.find()) {
-            var v = verifier.verify(Base64.getDecoder().decode(pm.group(1)), receiver, SettlementVerifier.Role.RECEIVER);
+            proofBase64 = pm.group(1);
+            var v = verifier.verify(Base64.getDecoder().decode(proofBase64), receiver, SettlementVerifier.Role.RECEIVER);
             proofVerified = v.valid();
             proofVerdict = v.reason();
         }
@@ -535,29 +538,43 @@ public final class SandboxPortal {
             ",\"amountGhs\":" + quote(amount) + ",\"beneficiaryName\":" + quote(payeeName) +
             ",\"confirmationOfPayee\":\"FOUND\",\"channel\":" + quote(branch ? "BRANCH (Ghana Card IVSP-SANDBOX Biometric)" : "DIGITAL") +
             (branch ? ",\"ghanaCardId\":" + quote(ghanaCard) : "") +
+            (branchSec.attestationJson() != null ? ",\"ivspAttestation\":" + branchSec.attestationJson() : "") +
             ",\"deliveryEnvelopeVerified\":" + (delivery.status() == 200) +
             ",\"clearingStatus\":\"ACSC (Settled)\",\"settlementProofVerified\":" + proofVerified +
             ",\"settlementProofVerdict\":" + quote(proofVerdict) +
+            (proofBase64 != null ? ",\"settlementProofBase64\":" + quote(proofBase64) : "") +
             ",\"senderAvailableAfterGhs\":" + quote(senderBal) + ",\"receiverAvailableAfterGhs\":" + quote(receiverBal) + "}}";
     }
 
-    private static String branchSecurity(Path keysDir, boolean signed, String sender, String receiver, UUID uetr,
-                                         BigDecimal amount, String fromAcct, String toAcct, String ghanaCard, Instant created) throws Exception {
+    private record BranchSec(String xml, String attestationJson) {}
+
+    private static BranchSec branchSecurity(Path keysDir, boolean signed, String sender, String receiver, UUID uetr,
+                                            BigDecimal amount, String fromAcct, String toAcct, String ghanaCard, Instant created) throws Exception {
         UUID ref = UUID.randomUUID();
         Instant verified = created.minusSeconds(1);
         String fields = "<Channel>BRANCH</Channel><PayeeAddedAt>UNKNOWN</PayeeAddedAt><VerificationMethod>NIA_IVSP_BIOMETRIC</VerificationMethod><DocumentType>GHANA_CARD</DocumentType>" +
             "<VerificationRef>" + ref + "</VerificationRef><VerifiedAt>" + verified + "</VerifiedAt>";
-        if (!signed) return fields;
+        if (!signed) return new BranchSec(fields, null);
         Path ivsp = keysDir.resolve("ivsp");
-        var ml = KeyFactory.getInstance("ML-DSA-65").generatePublic(new X509EncodedKeySpec(Files.readAllBytes(ivsp.resolve("ivsp-pq.spki"))));
-        var ec = KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(Files.readAllBytes(ivsp.resolve("ivsp-ec.spki"))));
+        byte[] pqSpkiBytes = Files.readAllBytes(ivsp.resolve("ivsp-pq.spki"));
+        byte[] ecSpkiBytes = Files.readAllBytes(ivsp.resolve("ivsp-ec.spki"));
+        var ml = KeyFactory.getInstance("ML-DSA-65").generatePublic(new X509EncodedKeySpec(pqSpkiBytes));
+        var ec = KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(ecSpkiBytes));
         String challenge = IdentityVerification.challenge(sender, uetr, amount, receiver, "LOCAL:" + fromAcct, "LOCAL:" + toAcct);
         var v = IdentityVerification.issue(ref, "IVSP-SANDBOX", sender, "GHANA_CARD", verified, challenge,
             IdentityProviderTool.subject(Files.readAllBytes(ivsp.resolve("subject.key")), sender, ghanaCard), "ivsp-1", ml, ec,
             Files.readString(ivsp.resolve("attestation")).strip(),
             ResponseSigningBackend.developmentFile(ivsp.resolve("ivsp-pq.pk8"), "ML-DSA-65"),
             ResponseSigningBackend.developmentFile(ivsp.resolve("ivsp-ec.pk8"), "EC"));
-        return fields + "<IdentityAttestation>" + v.encode() + "</IdentityAttestation>";
+        String encoded = v.encode();
+        String attJson = "{\"provider\":\"IVSP-SANDBOX\",\"keyId\":\"ivsp-1\",\"verificationMethod\":\"NIA_IVSP_BIOMETRIC\",\"documentType\":\"GHANA_CARD\"" +
+            ",\"verificationRef\":" + quote(ref.toString()) +
+            ",\"verifiedAt\":" + quote(verified.toString()) +
+            ",\"challenge\":" + quote(challenge) +
+            ",\"encodedAttestation\":" + quote(encoded) +
+            ",\"ivspPqSpkiBase64\":" + quote(Base64.getEncoder().encodeToString(pqSpkiBytes)) +
+            ",\"ivspEcSpkiBase64\":" + quote(Base64.getEncoder().encodeToString(ecSpkiBytes)) + "}";
+        return new BranchSec(fields + "<IdentityAttestation>" + encoded + "</IdentityAttestation>", attJson);
     }
 
     private static void pollStatus(ParticipantClient client, UUID requestId, String target) throws Exception {
