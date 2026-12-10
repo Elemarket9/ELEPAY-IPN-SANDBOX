@@ -6,32 +6,22 @@ let currentLang = "curl";
 
 const COLLECTIONS = [
   {
-    group: "Account & Switch Reads (Live)",
+    group: "Live Interoperability & Payments",
     items: [
       {
-        id: "liquidity", method: "GET", path: "/v1/liquidity", opCode: "ipn.liquidity", live: true,
-        name: "Get Settlement Liquidity",
-        desc: "Returns the participant's real-time available and reserved GHS settlement balance, signed by the switch with ML-DSA-65 + ECDSA P-256."
+        id: "send-payment", method: "POST", path: "/sandbox-api/v1/payments/interbank", opCode: "pacs.008+pacs.002", live: true, isoForm: true, showPayee: true,
+        name: "Bank → Mobile Money Instant Payment",
+        desc: "Runs the full live protocol: Confirmation of Payee (CoP), signed ISO 20022 pacs.008 credit transfer, receiver pacs.002 acceptance, real balance movement, and Scheme-Authority settlement proof verification."
       },
       {
-        id: "directory", method: "GET", path: "/v1/participants", opCode: "ipn.directory.list", live: true,
-        name: "List Verified Institutions",
-        desc: "Returns all active financial institutions connected to the switch (commercial banks, mobile money operators, savings & loans)."
+        id: "send-ghana-card", method: "POST", path: "/sandbox-api/v1/payments/ghana-card", opCode: "pacs.008+IVSP", live: true, isoForm: true, showPayee: true, showGhanaCard: true,
+        name: "Ghana Card Biometric Branch Payment",
+        desc: "Signs a real NIA IVSP (IVSP-SANDBOX) Ghana Card biometric IdentityAttestation and settles a branch payment end-to-end with cryptographic proof."
       },
       {
-        id: "events", method: "GET", path: "/v1/events", opCode: "ipn.events", live: true,
-        name: "Fetch Participant Event Stream",
-        desc: "Cursor-paginated stream of settlement events, incoming credits, and decisions for this participant."
-      },
-      {
-        id: "risk", method: "GET", path: "/v1/risk/customer-alerts", opCode: "ipn.customer.alerts", live: true,
-        name: "Customer Risk Alerts",
-        desc: "Lists transactions held for customer fraud review or flood-policy verification."
-      },
-      {
-        id: "alerts", method: "GET", path: "/v1/liquidity/alerts", opCode: "ipn.liquidity.alerts", live: true,
-        name: "Liquidity Threshold Alerts",
-        desc: "Returns low-liquidity warning events recorded for this participant."
+        id: "test-unsigned-branch", method: "POST", path: "/sandbox-api/v1/security/unsigned-branch", opCode: "security.negative", live: true, isoForm: true, showPayee: true, showGhanaCard: true,
+        name: "Security Test: Unsigned Ghana Card Claim",
+        desc: "Adversarial test: submits a BRANCH Ghana Card payment without an IVSP signature and proves the switch rejects it (branch_identity_verification_required) before any funds move."
       }
     ]
   },
@@ -39,29 +29,39 @@ const COLLECTIONS = [
     group: "ISO 8583 ↔ ISO 20022 Bridge (Live)",
     items: [
       {
-        id: "translate-8583", method: "POST", path: "/api/sandbox/try (0200 → pacs.008)", opCode: "iso8583.translate", live: true, isoForm: true,
-        name: "Translate ISO 8583 0200 → ISO 20022 pacs.008",
+        id: "translate-8583", method: "POST", path: "/sandbox-api/v1/iso8583/translate", opCode: "iso8583.translate", live: true, isoForm: true,
+        name: "Translate ISO 8583 0200 → pacs.008 XML",
         desc: "Builds a real ASCII-bitmap ISO 8583 0200 financial request and translates it in real time into an XSD-verified ISO 20022 pacs.008.001.08 XML document."
       }
     ]
   },
   {
-    group: "Clearing & Claims Reference",
+    group: "Account & Switch Reads (Live)",
     items: [
       {
-        id: "pacs008", method: "POST", path: "/v1/messages", opCode: "pacs.008", live: false,
-        name: "Submit ISO 20022 Credit Transfer",
-        desc: "Submits a signed ISO 20022 Business Application Header + pacs.008.001.08 credit transfer over TLS 1.3 mTLS. HTTP 202 indicates transport admission; check /v1/finality for settlement proof."
+        id: "liquidity", method: "GET", path: "/sandbox-api/v1/liquidity", opCode: "ipn.liquidity", live: true,
+        name: "Get Settlement Liquidity",
+        desc: "Returns the participant's real-time available and reserved GHS settlement balance, signed by the switch with ML-DSA-65 + ECDSA P-256."
       },
       {
-        id: "cop", method: "POST", path: "/v1/cop/request", opCode: "ipn.cop.request", live: false,
-        name: "Confirmation of Payee (Name Enquiry)",
-        desc: "Verifies the beneficiary account name at the receiving institution before initiating a credit transfer."
+        id: "directory", method: "GET", path: "/sandbox-api/v1/participants", opCode: "ipn.directory.list", live: true,
+        name: "List Verified Institutions",
+        desc: "Returns all active financial institutions connected to the switch (commercial banks, mobile money operators, savings & loans)."
       },
       {
-        id: "claims", method: "POST", path: "/v1/claims/credit", opCode: "ipn.claim.credit.submit", live: false,
-        name: "Submit Claim Credit or Non-Credit Closure",
-        desc: "Records independently attested customer credit (LOCAL_CREDIT_ATTESTED / BENEFICIARY_CREDIT_ATTESTED) or non-credit closure (LOCAL_NONCREDIT_ATTESTED)."
+        id: "events", method: "GET", path: "/sandbox-api/v1/events", opCode: "ipn.events", live: true,
+        name: "Fetch Participant Event Stream",
+        desc: "Cursor-paginated stream of settlement events, incoming credits, and decisions for this participant."
+      },
+      {
+        id: "risk", method: "GET", path: "/sandbox-api/v1/risk/customer-alerts", opCode: "ipn.customer.alerts", live: true,
+        name: "Customer Risk Alerts",
+        desc: "Lists transactions held for customer fraud review or flood-policy verification."
+      },
+      {
+        id: "alerts", method: "GET", path: "/sandbox-api/v1/liquidity/alerts", opCode: "ipn.liquidity.alerts", live: true,
+        name: "Liquidity Threshold Alerts",
+        desc: "Returns low-liquidity warning events recorded for this participant."
       }
     ]
   }
@@ -94,46 +94,32 @@ function cell(text, cls) {
 
 let sandboxApiKey = "<YOUR_SANDBOX_API_KEY>";
 
-function sandboxApiPath(item) {
-  return ({
-    liquidity: "/sandbox-api/v1/liquidity",
-    directory: "/sandbox-api/v1/participants",
-    events: "/sandbox-api/v1/events",
-    risk: "/sandbox-api/v1/risk/customer-alerts",
-    alerts: "/sandbox-api/v1/liquidity/alerts",
-    "translate-8583": "/sandbox-api/v1/iso8583/translate"
-  })[item.id] || null;
+function formPayload(item) {
+  const base = {
+    sender: document.getElementById("f-sender")?.value || activeParticipant,
+    receiver: document.getElementById("f-receiver")?.value || "WALLET-GAMMA",
+    amount: document.getElementById("f-amount")?.value || "100.00",
+    debtorAccount: document.getElementById("f-from")?.value || "ACCT001",
+    creditorAccount: document.getElementById("f-to")?.value || "233240000001"
+  };
+  if (item.showPayee) base.beneficiaryName = document.getElementById("f-payee")?.value || "Kofi Boateng";
+  if (item.showGhanaCard) base.ghanaCardId = document.getElementById("f-ghana-card")?.value || "GHA-000000001-0";
+  return base;
 }
 
 function snippetFor(item, lang) {
-  const sbxPath = sandboxApiPath(item);
-  if (sbxPath) {
-    const url = `${location.origin}${sbxPath}`;
-    if (item.id === "translate-8583") {
-      const body = JSON.stringify({
-        sender: document.getElementById("f-sender")?.value || activeParticipant,
-        receiver: document.getElementById("f-receiver")?.value || "WALLET-GAMMA",
-        amount: document.getElementById("f-amount")?.value || "250.75",
-        debtorAccount: document.getElementById("f-from")?.value || "ACCT-001001",
-        creditorAccount: document.getElementById("f-to")?.value || "233240000001"
-      });
-      if (lang === "curl") return `curl -sS -X POST "${url}" \\\n  -H "X-Sandbox-Api-Key: ${sandboxApiKey}" \\\n  -H "Content-Type: application/json" \\\n  -d '${body}'`;
-      if (lang === "node") return `const res = await fetch("${url}", {\n  method: "POST",\n  headers: { "X-Sandbox-Api-Key": "${sandboxApiKey}", "Content-Type": "application/json" },\n  body: JSON.stringify(${body})\n});\nconsole.log(await res.json());`;
-      if (lang === "python") return `import requests\nr = requests.post("${url}", headers={"X-Sandbox-Api-Key": "${sandboxApiKey}"}, json=${body})\nprint(r.json()["iso20022Xml"])`;
-      return `HttpRequest req = HttpRequest.newBuilder(URI.create("${url}"))\n    .header("X-Sandbox-Api-Key", "${sandboxApiKey}")\n    .header("Content-Type", "application/json")\n    .POST(HttpRequest.BodyPublishers.ofString(${JSON.stringify(body)})).build();`;
-    }
-    if (lang === "curl") return `curl -sS "${url}" \\\n  -H "X-Sandbox-Api-Key: ${sandboxApiKey}"`;
-    if (lang === "node") return `const res = await fetch("${url}", {\n  headers: { "X-Sandbox-Api-Key": "${sandboxApiKey}" }\n});\nconsole.log(await res.json());`;
-    if (lang === "python") return `import requests\nr = requests.get("${url}", headers={"X-Sandbox-Api-Key": "${sandboxApiKey}"})\nprint(r.status_code, r.json())`;
-    return `HttpRequest req = HttpRequest.newBuilder(URI.create("${url}"))\n    .header("X-Sandbox-Api-Key", "${sandboxApiKey}")\n    .GET().build();`;
+  const url = `${location.origin}${item.path}`;
+  if (item.method === "POST") {
+    const body = JSON.stringify(formPayload(item));
+    if (lang === "curl") return `curl -sS -X POST "${url}" \\\n  -H "X-Sandbox-Api-Key: ${sandboxApiKey}" \\\n  -H "Content-Type: application/json" \\\n  -d '${body}'`;
+    if (lang === "node") return `const res = await fetch("${url}", {\n  method: "POST",\n  headers: { "X-Sandbox-Api-Key": "${sandboxApiKey}", "Content-Type": "application/json" },\n  body: JSON.stringify(${body})\n});\nconsole.log(await res.json());`;
+    if (lang === "python") return `import requests\nr = requests.post("${url}", headers={"X-Sandbox-Api-Key": "${sandboxApiKey}"}, json=${body})\nprint(r.status_code, r.json())`;
+    return `HttpRequest req = HttpRequest.newBuilder(URI.create("${url}"))\n    .header("X-Sandbox-Api-Key", "${sandboxApiKey}")\n    .header("Content-Type", "application/json")\n    .POST(HttpRequest.BodyPublishers.ofString(${JSON.stringify(body)})).build();`;
   }
-  const url = `${gatewayBase}${item.path}`;
-  if (lang === "curl") {
-    return `curl --tlsv1.3 --cert client.pem --key client.key --cacert server-ca.pem \\\n  -X ${item.method} "${url}" \\\n  -H "X-IPN-Participant: ${activeParticipant}" \\\n  -H "X-IPN-Key-Id: sandbox-1" \\\n  -H "X-IPN-Operation: ${item.opCode}" \\\n  -H "X-IPN-Request-Id: $(uuidgen)" \\\n  -H "X-IPN-Timestamp: $(date -u +%Y-%m-%dT%H:%M:%SZ)" \\\n  -H "X-IPN-Sig-PQ: <base64-ml-dsa-65>" \\\n  -H "X-IPN-Sig-EC: <base64-ecdsa-p256>"`;
-  }
-  if (lang === "node") return `// Production/Direct mTLS endpoint: ${item.method} ${url}\n// Requires TLS 1.3 mTLS client certificate + ML-DSA-65 & ECDSA P-256 signatures.`;
-  if (lang === "python") return `# Production/Direct mTLS endpoint: ${item.method} ${url}\n# Requires TLS 1.3 mTLS client certificate + ML-DSA-65 & ECDSA P-256 signatures.`;
-  return `// Native Java 25 ParticipantClient (mTLS 1.3 + ML-DSA-65 + ECDSA P-256):\nParticipantClient client = new ParticipantClient(\n    URI.create("${gatewayBase}"), "${activeParticipant}", "sandbox-1",\n    SigningDomain.development(), Clock.systemUTC(), sslContext, signer, trust, Duration.ofSeconds(15)\n);`;
+  if (lang === "curl") return `curl -sS "${url}" \\\n  -H "X-Sandbox-Api-Key: ${sandboxApiKey}"`;
+  if (lang === "node") return `const res = await fetch("${url}", {\n  headers: { "X-Sandbox-Api-Key": "${sandboxApiKey}" }\n});\nconsole.log(await res.json());`;
+  if (lang === "python") return `import requests\nr = requests.get("${url}", headers={"X-Sandbox-Api-Key": "${sandboxApiKey}"})\nprint(r.status_code, r.json())`;
+  return `HttpRequest req = HttpRequest.newBuilder(URI.create("${url}"))\n    .header("X-Sandbox-Api-Key", "${sandboxApiKey}")\n    .GET().build();`;
 }
 
 function renderSidebar() {
@@ -182,15 +168,19 @@ function renderPanel() {
 
   respBox.hidden = true;
   isoForm.hidden = !selectedItem.isoForm;
+  document.getElementById("lbl-payee").hidden = !selectedItem.showPayee;
+  document.getElementById("lbl-ghana-card").hidden = !selectedItem.showGhanaCard;
 
   if (selectedItem.live) {
     pill.textContent = "LIVE TRY-IT";
     pill.className = "live-pill";
     sendBtn.hidden = false;
     sendBtn.disabled = false;
-    meta.textContent = selectedItem.isoForm
+    meta.textContent = selectedItem.id === "translate-8583"
       ? "Runs real Iso8583Translator + XSD validation on the switch"
-      : `Executes live signed mTLS call as ${activeParticipant}`;
+      : selectedItem.isoForm
+        ? "Executes real end-to-end mTLS + ML-DSA-65/P-256 settlement on the live switch"
+        : `Executes live signed mTLS call as ${activeParticipant}`;
   } else {
     pill.textContent = "DIRECT mTLS REFERENCE";
     pill.className = "live-pill ref";
@@ -212,16 +202,11 @@ async function sendLiveRequest() {
   const respBody = document.getElementById("resp-body");
 
   sendBtn.disabled = true;
-  sendBtn.textContent = "Sending…";
+  sendBtn.textContent = "Running on live switch…";
   try {
-    const payload = selectedItem.isoForm ? {
-      operation: "translate-8583",
-      sender: document.getElementById("f-sender").value,
-      receiver: document.getElementById("f-receiver").value,
-      amount: document.getElementById("f-amount").value,
-      debtorAccount: document.getElementById("f-from").value,
-      creditorAccount: document.getElementById("f-to").value
-    } : { operation: selectedItem.id };
+    const payload = selectedItem.isoForm
+      ? { operation: selectedItem.id, ...formPayload(selectedItem) }
+      : { operation: selectedItem.id };
 
     const res = await fetch("/api/sandbox/try", {
       method: "POST",
@@ -231,12 +216,15 @@ async function sendLiveRequest() {
     const data = await res.json();
     respBox.hidden = false;
     respStatus.textContent = `HTTP ${res.status} · ${data.elapsedMs ?? 0} ms`;
-    if (selectedItem.isoForm && data.iso20022Xml) {
+    if (selectedItem.id === "translate-8583" && data.iso20022Xml) {
       respVerify.textContent = `XSD-Verified ${data.iso20022Version}`;
       respBody.textContent = `/* ISO 8583 Wire Frame */\n${data.iso8583Wire}\n\n/* Generated ISO 20022 pacs.008 XML */\n${data.iso20022Xml}`;
     } else {
       respVerify.textContent = data.verifiedBy ? `${data.transport} · ${data.verifiedBy} Verified` : "";
       respBody.textContent = JSON.stringify(data.response ?? data, null, 2);
+      if (selectedItem.id === "send-payment" || selectedItem.id === "send-ghana-card") {
+        loadSandboxInfo();
+      }
     }
   } catch (err) {
     respBox.hidden = false;
@@ -308,7 +296,7 @@ document.getElementById("btn-copy").addEventListener("click", async () => {
     btn.textContent = "Select & copy";
   }
 });
-for (const id of ["f-sender", "f-receiver", "f-amount", "f-from", "f-to"]) {
+for (const id of ["f-sender", "f-receiver", "f-amount", "f-from", "f-to", "f-payee", "f-ghana-card"]) {
   document.getElementById(id).addEventListener("input", renderSnippet);
 }
 

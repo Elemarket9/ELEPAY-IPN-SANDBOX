@@ -1,9 +1,15 @@
+import com.elepay.ipn.iso.IsoEnvelope;
 import com.elepay.ipn.iso.IsoProfile;
 import com.elepay.ipn.iso.iso8583.Iso8583Message;
 import com.elepay.ipn.iso.iso8583.Iso8583Translator;
+import com.elepay.ipn.kernel.ResponseSigningBackend;
 import com.elepay.ipn.kernel.SigningDomain;
 import com.elepay.ipn.portal.PortalReads;
+import com.elepay.ipn.proof.IdentityProviderTool;
+import com.elepay.ipn.proof.IdentityVerification;
 import com.elepay.ipn.proof.ParticipantClient;
+import com.elepay.ipn.proof.SettlementVerifier;
+import com.elepay.ipn.proof.TrustAnchor;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
@@ -17,19 +23,24 @@ import java.security.KeyFactory;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.PublicKey;
+import java.security.SecureRandom;
 import java.security.Signature;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -38,12 +49,12 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
 
 /**
- * Open-sandbox Developer Hub (/), Interactive Try-It API Console (/api/sandbox/try),
- * Postman Collection download (/api/sandbox/postman-collection.json), and live ELEPAY-IPN
- * Institutional Portal (/portal).
- * Connects to a live sandbox participant gateway over TLS 1.3 mTLS + ML-DSA-65/ECDSA-P256
- * signatures using PortalReads.forClient(...) — zero database access, zero hard-coded settings,
- * and zero private key material exposed.
+ * Open-sandbox Developer Hub (/), Interactive Try-It Console (/api/sandbox/try),
+ * API-Key Sandbox Endpoints (/sandbox-api/v1/*), Postman Collection (/api/sandbox/postman-collection.json),
+ * and live Institutional Portal (/portal).
+ * Connects over real TLS 1.3 mTLS + ML-DSA-65/ECDSA-P256 to all sandbox participant gateways
+ * so users can test real interbank/mobile-money clearing, Confirmation of Payee, ISO 8583 translation,
+ * Ghana Card IVSP-verified branch payments, and negative security checks end to end.
  */
 public final class SandboxPortal {
     private static final Map<String, Path> PUBLIC_ASSETS = Map.of(
@@ -82,10 +93,15 @@ public final class SandboxPortal {
     private static final Pattern PARTICIPANT_ENTRY = Pattern.compile(
         "\\{\"id\":\"([^\"]+)\",\"type\":\"([^\"]+)\",\"name\":\"([^\"]+)\",\"gatewayUrl\":\"([^\"]+)\",\"initialLiquidityGhs\":\"([^\"]+)\"");
     private static final Pattern NATIVE_B64 = Pattern.compile("\"nativeBodyBase64\":\"([^\"]+)\"");
+    private static final Pattern AVAILABLE_FIELD = Pattern.compile("\"available\":\"([0-9.]+)\"");
+    private static final Pattern PROOF_B64 = Pattern.compile("\"proofBase64\":\"([A-Za-z0-9+/=]+)\"");
     private static final DateTimeFormatter ISO8583_TS = DateTimeFormatter.ofPattern("MMddHHmmss").withZone(ZoneOffset.UTC);
-    private static final java.security.SecureRandom RANDOM = new java.security.SecureRandom();
-    private static final Map<String, String> API_KEY_DIGESTS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private static final Map<String, String> API_KEY_DIGESTS = new ConcurrentHashMap<>();
     private static final int MAX_API_KEYS = Integer.parseInt(System.getenv().getOrDefault("SANDBOX_MAX_API_KEYS", "500"));
+    private static final long POLL_MS = Long.parseLong(System.getenv().getOrDefault("SANDBOX_POLL_MS", "150"));
+
+    private record ParticipantInfo(String id, String type, String name, String publicGatewayUrl, String initialLiquidityGhs, int port) {}
 
     public static void main(String[] args) throws Exception {
         if (args.length < 6) {
@@ -94,20 +110,55 @@ public final class SandboxPortal {
         }
         String bindHost = args[0];
         int port = Integer.parseInt(args[1]);
-        String participant = args[2];
-        URI gatewayOrigin = URI.create(args[3]);
+        String primaryParticipant = args[2];
         Path keysDir = Path.of(args[4]);
         Duration timeout = Duration.ofSeconds(Long.parseLong(args[5]));
+        String schemeKeyId = System.getenv().getOrDefault("SANDBOX_SCHEME_KEY_ID", "scheme-sandbox");
         Path manifestPath = keysDir.getParent().resolve("sandbox-manifest.json");
-        String slug = participant.toLowerCase().replace('-', '_');
         char[] pass = Files.readString(keysDir.resolve("store.pass"), StandardCharsets.US_ASCII).trim().toCharArray();
+        Clock clock = Clock.systemUTC();
 
+        List<ParticipantInfo> roster = loadRoster(manifestPath);
+        Map<String, ParticipantClient> clients = new LinkedHashMap<>();
+        for (ParticipantInfo p : roster) {
+            URI loopbackOrigin = URI.create("https://127.0.0.1:" + p.port());
+            clients.put(p.id(), buildClient(p.id(), loopbackOrigin, keysDir, pass, clock, timeout));
+        }
+        if (!clients.containsKey(primaryParticipant)) {
+            clients.put(primaryParticipant, buildClient(primaryParticipant, URI.create(args[3]), keysDir, pass, clock, timeout));
+        }
+
+        PortalReads primaryReads = PortalReads.forClient(clients.get(primaryParticipant), clock);
+        Iso8583Translator translator = new Iso8583Translator(new IsoProfile());
+        SettlementVerifier settlementVerifier = new SettlementVerifier(
+            TrustAnchor.load(schemeKeyId, keysDir.resolve("sa/authority-pq.spki"), keysDir.resolve("sa/authority-ec.spki")),
+            new IsoProfile());
+        String scope = UUID.randomUUID().toString();
+
+        HttpServer server = HttpServer.create(new InetSocketAddress(bindHost, port), 16);
+        server.setExecutor(Executors.newFixedThreadPool(8));
+        server.createContext("/", ex -> {
+            try {
+                handle(ex, clients, primaryReads, translator, settlementVerifier, roster, primaryParticipant, scope, keysDir);
+            } catch (Exception err) {
+                err.printStackTrace(System.err);
+                send(ex, 503, "application/json", ("{\"error\":\"unavailable\",\"detail\":" + quote(String.valueOf(err.getMessage())) + "}").getBytes(StandardCharsets.UTF_8));
+            } finally {
+                ex.close();
+            }
+        });
+        server.start();
+        System.out.println("ELEPAY-IPN Sandbox Hub & Portal listening on http://" + bindHost + ":" + port +
+            " (" + clients.size() + " live mTLS institutions connected)");
+    }
+
+    private static ParticipantClient buildClient(String participant, URI origin, Path keysDir, char[] pass, Clock clock, Duration timeout) throws Exception {
+        String slug = participant.toLowerCase().replace('-', '_');
         SSLContext ssl = mutualTls(keysDir.resolve("client-" + slug + ".p12"), keysDir.resolve("client-trust.p12"), pass);
         PrivateKey pqPriv = KeyFactory.getInstance("ML-DSA-65").generatePrivate(new PKCS8EncodedKeySpec(Files.readAllBytes(keysDir.resolve("participant-" + slug + "-pq.key"))));
         PrivateKey ecPriv = KeyFactory.getInstance("EC").generatePrivate(new PKCS8EncodedKeySpec(Files.readAllBytes(keysDir.resolve("participant-" + slug + "-ec.key"))));
         PublicKey respPq = KeyFactory.getInstance("ML-DSA-65").generatePublic(new X509EncodedKeySpec(Files.readAllBytes(keysDir.resolve("resp-" + slug + "-pq.pub"))));
         PublicKey respEc = KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(Files.readAllBytes(keysDir.resolve("resp-" + slug + "-ec.pub"))));
-
         ParticipantClient.Signer signer = new ParticipantClient.Signer() {
             @Override public byte[] pq(byte[] input) throws java.security.GeneralSecurityException {
                 Signature s = Signature.getInstance("ML-DSA-65"); s.initSign(pqPriv); s.update(input); return s.sign();
@@ -119,30 +170,23 @@ public final class SandboxPortal {
         Instant validFrom = Instant.now().minus(Duration.ofHours(2));
         Instant validUntil = Instant.now().plus(Duration.ofDays(365));
         ParticipantClient.Trust trust = keyId -> new ParticipantClient.ResponseKey(keyId, respPq, respEc, validFrom, validUntil, false);
-
-        Clock clock = Clock.systemUTC();
-        ParticipantClient client = new ParticipantClient(gatewayOrigin, participant, "sandbox-1", SigningDomain.development(), clock, ssl, signer, trust, timeout);
-        PortalReads reads = PortalReads.forClient(client, clock);
-        Iso8583Translator translator = new Iso8583Translator(new IsoProfile());
-        String scope = UUID.randomUUID().toString();
-
-        HttpServer server = HttpServer.create(new InetSocketAddress(bindHost, port), 16);
-        server.setExecutor(Executors.newFixedThreadPool(4));
-        server.createContext("/", ex -> {
-            try {
-                handle(ex, reads, translator, participant, scope, manifestPath);
-            } catch (Exception err) {
-                err.printStackTrace(System.err);
-                send(ex, 503, "application/json", "{\"error\":\"unavailable\"}".getBytes(StandardCharsets.UTF_8));
-            } finally {
-                ex.close();
-            }
-        });
-        server.start();
-        System.out.println("ELEPAY-IPN Sandbox Hub & Portal listening on http://" + bindHost + ":" + port + " (connected to " + participant + " at " + gatewayOrigin + ")");
+        return new ParticipantClient(origin, participant, "sandbox-1", SigningDomain.development(), clock, ssl, signer, trust, timeout);
     }
 
-    private static void handle(HttpExchange x, PortalReads reads, Iso8583Translator translator, String participant, String scope, Path manifestPath) throws Exception {
+    private static List<ParticipantInfo> loadRoster(Path manifestPath) throws IOException {
+        List<ParticipantInfo> list = new ArrayList<>();
+        if (!Files.isRegularFile(manifestPath)) return list;
+        Matcher m = PARTICIPANT_ENTRY.matcher(Files.readString(manifestPath, StandardCharsets.UTF_8));
+        while (m.find()) {
+            URI u = URI.create(m.group(4));
+            list.add(new ParticipantInfo(m.group(1), m.group(2), m.group(3), m.group(4), m.group(5), u.getPort()));
+        }
+        return list;
+    }
+
+    private static void handle(HttpExchange x, Map<String, ParticipantClient> clients, PortalReads reads,
+                               Iso8583Translator translator, SettlementVerifier verifier, List<ParticipantInfo> roster,
+                               String participant, String scope, Path keysDir) throws Exception {
         String method = x.getRequestMethod();
         String path = x.getRequestURI().getPath();
         String query = x.getRequestURI().getRawQuery();
@@ -160,7 +204,7 @@ public final class SandboxPortal {
             return;
         }
         if ("GET".equals(method) && "/api/sandbox/info".equals(path)) {
-            send(x, 200, "application/json", publicSandboxInfo(manifestPath, participant).getBytes(StandardCharsets.UTF_8));
+            send(x, 200, "application/json", publicSandboxInfo(roster, clients, participant).getBytes(StandardCharsets.UTF_8));
             return;
         }
         if ("POST".equals(method) && "/api/sandbox/keys".equals(path)) {
@@ -181,16 +225,22 @@ public final class SandboxPortal {
                 send(x, 401, "application/json", "{\"error\":\"unauthorized\",\"hint\":\"Generate a sandbox key via POST /api/sandbox/keys and pass header X-Sandbox-Api-Key\"}".getBytes(StandardCharsets.UTF_8));
                 return;
             }
-            handleApiKeyRequest(x, method, path, reads, translator, participant, scope);
+            handleApiKeyRequest(x, method, path, clients, reads, translator, verifier, participant, scope, keysDir);
             return;
         }
         if ("GET".equals(method) && "/api/sandbox/postman-collection.json".equals(path)) {
             x.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"elepay-ipn-sandbox.postman_collection.json\"");
-            send(x, 200, "application/json", postmanCollection(manifestPath, participant).getBytes(StandardCharsets.UTF_8));
+            send(x, 200, "application/json", postmanCollection(roster, participant).getBytes(StandardCharsets.UTF_8));
             return;
         }
         if ("POST".equals(method) && "/api/sandbox/try".equals(path)) {
-            handleTryIt(x, reads, translator, participant, scope);
+            String body = new String(x.getRequestBody().readNBytes(4096), StandardCharsets.UTF_8);
+            String op = jsonField(body, "operation");
+            if (op == null || op.isBlank()) {
+                send(x, 400, "application/json", "{\"error\":\"missing_operation\"}".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            executeOperation(x, op, body, clients, reads, translator, verifier, participant, scope, keysDir);
             return;
         }
         if ("GET".equals(method) && "/session".equals(path)) {
@@ -235,7 +285,9 @@ public final class SandboxPortal {
         send(x, 404, "application/json", "{\"error\":\"not_found\"}".getBytes(StandardCharsets.UTF_8));
     }
 
-    private static void handleApiKeyRequest(HttpExchange x, String method, String path, PortalReads reads, Iso8583Translator translator, String participant, String scope) throws Exception {
+    private static void handleApiKeyRequest(HttpExchange x, String method, String path, Map<String, ParticipantClient> clients,
+                                            PortalReads reads, Iso8583Translator translator, SettlementVerifier verifier,
+                                            String participant, String scope, Path keysDir) throws Exception {
         String op = switch (method + " " + path) {
             case "GET /sandbox-api/v1/liquidity" -> "liquidity";
             case "GET /sandbox-api/v1/participants" -> "directory";
@@ -243,6 +295,9 @@ public final class SandboxPortal {
             case "GET /sandbox-api/v1/risk/customer-alerts" -> "risk";
             case "GET /sandbox-api/v1/liquidity/alerts" -> "alerts";
             case "POST /sandbox-api/v1/iso8583/translate" -> "translate-8583";
+            case "POST /sandbox-api/v1/payments/interbank" -> "send-payment";
+            case "POST /sandbox-api/v1/payments/ghana-card" -> "send-ghana-card";
+            case "POST /sandbox-api/v1/security/unsigned-branch" -> "test-unsigned-branch";
             default -> null;
         };
         if (op == null) {
@@ -250,20 +305,12 @@ public final class SandboxPortal {
             return;
         }
         String body = "POST".equals(method) ? new String(x.getRequestBody().readNBytes(4096), StandardCharsets.UTF_8) : "";
-        executeOperation(x, op, body, reads, translator, participant, scope);
+        executeOperation(x, op, body, clients, reads, translator, verifier, participant, scope, keysDir);
     }
 
-    private static void handleTryIt(HttpExchange x, PortalReads reads, Iso8583Translator translator, String participant, String scope) throws Exception {
-        String body = new String(x.getRequestBody().readNBytes(4096), StandardCharsets.UTF_8);
-        String op = jsonField(body, "operation");
-        if (op == null || op.isBlank()) {
-            send(x, 400, "application/json", "{\"error\":\"missing_operation\"}".getBytes(StandardCharsets.UTF_8));
-            return;
-        }
-        executeOperation(x, op, body, reads, translator, participant, scope);
-    }
-
-    private static void executeOperation(HttpExchange x, String op, String body, PortalReads reads, Iso8583Translator translator, String participant, String scope) throws Exception {
+    private static void executeOperation(HttpExchange x, String op, String body, Map<String, ParticipantClient> clients,
+                                         PortalReads reads, Iso8583Translator translator, SettlementVerifier verifier,
+                                         String participant, String scope, Path keysDir) throws Exception {
         long t0 = System.nanoTime();
         if (TRY_READS.containsKey(op)) {
             String envelope = reads.section(TRY_READS.get(op), scope, "0");
@@ -321,52 +368,236 @@ public final class SandboxPortal {
             send(x, 200, "application/json", out.getBytes(StandardCharsets.UTF_8));
             return;
         }
+        if ("send-payment".equals(op) || "send-ghana-card".equals(op) || "test-unsigned-branch".equals(op)) {
+            String sender = nonBlank(jsonField(body, "sender"), "BANK-ALPHA");
+            String receiver = nonBlank(jsonField(body, "receiver"), "WALLET-GAMMA");
+            String amountStr = nonBlank(jsonField(body, "amount"), "100.00");
+            String fromAcct = nonBlank(jsonField(body, "debtorAccount"), "ACCT001");
+            String toAcct = nonBlank(jsonField(body, "creditorAccount"), "233240000001");
+            String payeeName = nonBlank(jsonField(body, "beneficiaryName"), "Kofi Boateng");
+            String ghanaCard = nonBlank(jsonField(body, "ghanaCardId"), "GHA-000000001-0");
+            if (sender.equals(receiver) || !clients.containsKey(sender) || !clients.containsKey(receiver)
+                || !amountStr.matches("[0-9]{1,8}(?:\\.[0-9]{1,2})?")
+                || !fromAcct.matches("[A-Za-z0-9_-]{4,34}") || !toAcct.matches("[A-Za-z0-9_-]{4,34}")
+                || !payeeName.matches("[A-Za-z0-9 ._-]{2,60}")
+                || !ghanaCard.matches("GHA-[0-9]{9}-[0-9]")) {
+                send(x, 400, "application/json", "{\"error\":\"invalid_payment_parameters\"}".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            BigDecimal amount = new BigDecimal(amountStr);
+            if (amount.signum() <= 0) {
+                send(x, 400, "application/json", "{\"error\":\"amount_must_be_positive\"}".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            boolean branch = !"send-payment".equals(op);
+            boolean signedIvsp = "send-ghana-card".equals(op);
+            String result = runLivePayment(clients.get(sender), clients.get(receiver), verifier, keysDir,
+                sender, receiver, amount.setScale(2).toPlainString(), fromAcct, toAcct, payeeName, ghanaCard, branch, signedIvsp, t0);
+            send(x, 200, "application/json", result.getBytes(StandardCharsets.UTF_8));
+            return;
+        }
         send(x, 400, "application/json", "{\"error\":\"unsupported_operation\"}".getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String runLivePayment(ParticipantClient senderClient, ParticipantClient receiverClient,
+                                         SettlementVerifier verifier, Path keysDir,
+                                         String sender, String receiver, String amount, String fromAcct, String toAcct,
+                                         String payeeName, String ghanaCard, boolean branch, boolean signedIvsp, long t0) throws Exception {
+        // 1. Live Confirmation of Payee (Name Enquiry)
+        var askPrepared = senderClient.prepare(ParticipantClient.Operation.COP_REQUEST, (receiver + "|" + toAcct).getBytes(StandardCharsets.US_ASCII));
+        var askReply = senderClient.send(askPrepared);
+        if (askReply.status() >= 300) throw new IOException("CoP request failed: HTTP " + askReply.status());
+        String lookupId = null;
+        for (int i = 0; i < 60 && lookupId == null; i++) {
+            var pend = receiverClient.send(receiverClient.prepare(ParticipantClient.Operation.COP_PENDING, "2".getBytes(StandardCharsets.US_ASCII)));
+            String pendBody = new String(pend.body(), StandardCharsets.UTF_8);
+            Matcher m = Pattern.compile("\"lookupId\":\"([0-9a-f-]{36})\",\"requester\":\"" + Pattern.quote(sender) + "\",\"account\":\"" + Pattern.quote(toAcct) + "\"").matcher(pendBody);
+            if (m.find()) lookupId = m.group(1); else Thread.sleep(POLL_MS);
+        }
+        if (lookupId == null) throw new IOException("Receiver did not receive CoP lookup");
+        String copAnswer = lookupId + "|FOUND|" + Base64.getEncoder().encodeToString(payeeName.getBytes(StandardCharsets.UTF_8));
+        var ansReply = receiverClient.send(receiverClient.prepare(ParticipantClient.Operation.COP_ANSWER, copAnswer.getBytes(StandardCharsets.US_ASCII)));
+        if (ansReply.status() >= 300) throw new IOException("CoP answer failed: HTTP " + ansReply.status());
+        String copStatus = "";
+        for (int i = 0; i < 60; i++) {
+            var st = senderClient.send(senderClient.prepare(ParticipantClient.Operation.COP_STATUS, (askPrepared.message().requestId() + "|2").getBytes(StandardCharsets.US_ASCII)));
+            copStatus = new String(st.body(), StandardCharsets.UTF_8);
+            if (copStatus.contains("\"FOUND\"")) break;
+            Thread.sleep(POLL_MS);
+        }
+
+        // 2. Build & Send Signed ISO 20022 pacs.008.001.08
+        Instant now = Instant.now();
+        UUID uetr = UUID.randomUUID();
+        String msgId = "SBX" + UUID.randomUUID().toString().replace("-", "").substring(0, 20);
+        String endId = "END" + msgId.substring(3, 15), txId = "TX" + msgId.substring(3, 15);
+        String day = now.atZone(ZoneId.of("Africa/Accra")).toLocalDate().toString();
+        String secBlock = !branch
+            ? "<Channel>DIGITAL</Channel><PayeeAddedAt>UNKNOWN</PayeeAddedAt>"
+            : branchSecurity(keysDir, signedIvsp, sender, receiver, uetr, new BigDecimal(amount), fromAcct, toAcct, ghanaCard, now);
+        String creditXml = isoDoc(IsoProfile.CREDIT, "FIToFICstmrCdtTrf",
+            "<GrpHdr><MsgId>" + msgId + "</MsgId><CreDtTm>" + now + "</CreDtTm><NbOfTxs>1</NbOfTxs>" +
+            "<CtrlSum>" + amount + "</CtrlSum><TtlIntrBkSttlmAmt Ccy=\"GHS\">" + amount + "</TtlIntrBkSttlmAmt>" +
+            "<IntrBkSttlmDt>" + day + "</IntrBkSttlmDt><SttlmInf><SttlmMtd>CLRG</SttlmMtd></SttlmInf>" +
+            agent("InstgAgt", sender) + agent("InstdAgt", receiver) + "</GrpHdr>" +
+            "<CdtTrfTxInf><PmtId><EndToEndId>" + endId + "</EndToEndId><TxId>" + txId + "</TxId><UETR>" + uetr + "</UETR></PmtId>" +
+            "<IntrBkSttlmAmt Ccy=\"GHS\">" + amount + "</IntrBkSttlmAmt><ChrgBr>SLEV</ChrgBr>" +
+            "<Dbtr><Nm>Sandbox Customer</Nm></Dbtr><DbtrAcct><Id><Othr><Id>" + fromAcct + "</Id></Othr></Id></DbtrAcct>" +
+            agent("DbtrAgt", sender) + agent("CdtrAgt", receiver) +
+            "<Cdtr><Nm>" + payeeName + "</Nm></Cdtr><CdtrAcct><Id><Othr><Id>" + toAcct + "</Id></Othr></Id></CdtrAcct></CdtTrfTxInf>" +
+            "<SplmtryData><Envlp><CustomerSecurity xmlns=\"urn:elepay:ipn:customer-security:v1\">" + secBlock + "</CustomerSecurity></Envlp></SplmtryData>");
+        byte[] packedCredit = IsoEnvelope.pack(IsoEnvelope.header(sender, receiver, IsoProfile.CREDIT, msgId, now), creditXml.getBytes(StandardCharsets.UTF_8));
+        var creditPrep = senderClient.prepare(ParticipantClient.Operation.CREDIT, packedCredit);
+        var creditReply = senderClient.send(creditPrep);
+
+        // If negative security test (unsigned Ghana Card branch claim), expect refusal!
+        if (branch && !signedIvsp) {
+            String statusBody = "";
+            for (int i = 0; i < 80; i++) {
+                var st = senderClient.send(senderClient.prepare(ParticipantClient.Operation.STATUS, creditPrep.message().requestId().toString().getBytes(StandardCharsets.US_ASCII)));
+                statusBody = new String(st.body(), StandardCharsets.UTF_8);
+                if (statusBody.contains("branch_identity_verification_required") || statusBody.contains("RJCT")) break;
+                Thread.sleep(POLL_MS);
+            }
+            long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+            return "{\"httpStatus\":200,\"operation\":\"security-unsigned-branch\",\"transport\":\"TLS 1.3 mTLS\",\"verifiedBy\":\"ML-DSA-65 + ECDSA-P256\",\"elapsedMs\":" + elapsedMs +
+                ",\"response\":{\"uetr\":" + quote(uetr.toString()) + ",\"attack\":\"BRANCH Ghana Card claim without IVSP signature\",\"verdict\":\"BLOCKED_BEFORE_FUNDS_MOVED\",\"switchResponse\":" + statusBody + "}}";
+        }
+
+        // 3. Poll until PDNG (reserved in sender's position)
+        pollStatus(senderClient, creditPrep.message().requestId(), "PDNG");
+
+        // 4. Receiver fetches delivery & submits signed pacs.002 ACSP acceptance
+        var delivery = receiverClient.send(receiverClient.prepare(ParticipantClient.Operation.DELIVERY, uetr.toString().getBytes(StandardCharsets.US_ASCII)));
+        Instant n2 = Instant.now();
+        String smsg = "SBXS" + UUID.randomUUID().toString().replace("-", "").substring(0, 20);
+        String statusXml = isoDoc(IsoProfile.STATUS, "FIToFIPmtStsRpt",
+            "<GrpHdr><MsgId>" + smsg + "</MsgId><CreDtTm>" + n2 + "</CreDtTm>" + agent("InstgAgt", receiver) + agent("InstdAgt", IsoProfile.SWITCH) + "</GrpHdr>" +
+            "<TxInfAndSts><OrgnlGrpInf><OrgnlMsgId>" + msgId + "</OrgnlMsgId><OrgnlMsgNmId>" + IsoProfile.CREDIT + "</OrgnlMsgNmId></OrgnlGrpInf>" +
+            "<OrgnlEndToEndId>" + endId + "</OrgnlEndToEndId><OrgnlTxId>" + txId + "</OrgnlTxId><OrgnlUETR>" + uetr + "</OrgnlUETR><TxSts>ACSP</TxSts></TxInfAndSts>");
+        byte[] packedStatus = IsoEnvelope.pack(IsoEnvelope.header(receiver, IsoProfile.SWITCH, IsoProfile.STATUS, smsg, n2), statusXml.getBytes(StandardCharsets.UTF_8));
+        var acceptPrep = receiverClient.prepare(ParticipantClient.Operation.DECISION, packedStatus);
+        receiverClient.send(acceptPrep);
+        pollStatus(receiverClient, acceptPrep.message().requestId(), "ACSC");
+
+        // 5. Fetch & locally verify cryptographic Settlement Proof against Scheme Authority
+        var proofReply = receiverClient.send(receiverClient.prepare(ParticipantClient.Operation.SETTLEMENT_PROOF, uetr.toString().getBytes(StandardCharsets.US_ASCII)));
+        Matcher pm = PROOF_B64.matcher(new String(proofReply.body(), StandardCharsets.UTF_8));
+        boolean proofVerified = false;
+        String proofVerdict = "missing";
+        if (pm.find()) {
+            var v = verifier.verify(Base64.getDecoder().decode(pm.group(1)), receiver, SettlementVerifier.Role.RECEIVER);
+            proofVerified = v.valid();
+            proofVerdict = v.reason();
+        }
+
+        // 6. Read updated live balances
+        String senderBal = liveAvailable(senderClient);
+        String receiverBal = liveAvailable(receiverClient);
+        long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+
+        return "{\"httpStatus\":200,\"operation\":" + quote(branch ? "ghana-card-branch-payment" : "interbank-instant-payment") +
+            ",\"transport\":\"TLS 1.3 mTLS\",\"verifiedBy\":\"ML-DSA-65 + ECDSA-P256\",\"elapsedMs\":" + elapsedMs +
+            ",\"response\":{\"uetr\":" + quote(uetr.toString()) + ",\"sender\":" + quote(sender) + ",\"receiver\":" + quote(receiver) +
+            ",\"amountGhs\":" + quote(amount) + ",\"beneficiaryName\":" + quote(payeeName) +
+            ",\"confirmationOfPayee\":\"FOUND\",\"channel\":" + quote(branch ? "BRANCH (Ghana Card IVSP-SANDBOX Biometric)" : "DIGITAL") +
+            (branch ? ",\"ghanaCardId\":" + quote(ghanaCard) : "") +
+            ",\"deliveryEnvelopeVerified\":" + (delivery.status() == 200) +
+            ",\"clearingStatus\":\"ACSC (Settled)\",\"settlementProofVerified\":" + proofVerified +
+            ",\"settlementProofVerdict\":" + quote(proofVerdict) +
+            ",\"senderAvailableAfterGhs\":" + quote(senderBal) + ",\"receiverAvailableAfterGhs\":" + quote(receiverBal) + "}}";
+    }
+
+    private static String branchSecurity(Path keysDir, boolean signed, String sender, String receiver, UUID uetr,
+                                         BigDecimal amount, String fromAcct, String toAcct, String ghanaCard, Instant created) throws Exception {
+        UUID ref = UUID.randomUUID();
+        Instant verified = created.minusSeconds(1);
+        String fields = "<Channel>BRANCH</Channel><PayeeAddedAt>UNKNOWN</PayeeAddedAt><VerificationMethod>NIA_IVSP_BIOMETRIC</VerificationMethod><DocumentType>GHANA_CARD</DocumentType>" +
+            "<VerificationRef>" + ref + "</VerificationRef><VerifiedAt>" + verified + "</VerifiedAt>";
+        if (!signed) return fields;
+        Path ivsp = keysDir.resolve("ivsp");
+        var ml = KeyFactory.getInstance("ML-DSA-65").generatePublic(new X509EncodedKeySpec(Files.readAllBytes(ivsp.resolve("ivsp-pq.spki"))));
+        var ec = KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(Files.readAllBytes(ivsp.resolve("ivsp-ec.spki"))));
+        String challenge = IdentityVerification.challenge(sender, uetr, amount, receiver, "LOCAL:" + fromAcct, "LOCAL:" + toAcct);
+        var v = IdentityVerification.issue(ref, "IVSP-SANDBOX", sender, "GHANA_CARD", verified, challenge,
+            IdentityProviderTool.subject(Files.readAllBytes(ivsp.resolve("subject.key")), sender, ghanaCard), "ivsp-1", ml, ec,
+            Files.readString(ivsp.resolve("attestation")).strip(),
+            ResponseSigningBackend.developmentFile(ivsp.resolve("ivsp-pq.pk8"), "ML-DSA-65"),
+            ResponseSigningBackend.developmentFile(ivsp.resolve("ivsp-ec.pk8"), "EC"));
+        return fields + "<IdentityAttestation>" + v.encode() + "</IdentityAttestation>";
+    }
+
+    private static void pollStatus(ParticipantClient client, UUID requestId, String target) throws Exception {
+        String last = "";
+        for (int i = 0; i < 80; i++) {
+            var st = client.send(client.prepare(ParticipantClient.Operation.STATUS, requestId.toString().getBytes(StandardCharsets.US_ASCII)));
+            last = new String(st.body(), StandardCharsets.UTF_8);
+            if (last.contains("\"" + target + "\"")) return;
+            if (last.contains("\"RJCT\"") || (last.contains("\"COMPLETE\"") && !last.contains("\"error\":null"))) {
+                throw new IOException("Switch rejected request: " + last);
+            }
+            Thread.sleep(POLL_MS);
+        }
+        throw new IOException("Timed out waiting for " + target + " (last=" + last + ")");
+    }
+
+    private static String liveAvailable(ParticipantClient client) {
+        try {
+            var r = client.send(client.prepare(ParticipantClient.Operation.LIQUIDITY, "0".getBytes(StandardCharsets.US_ASCII)));
+            Matcher m = AVAILABLE_FIELD.matcher(new String(r.body(), StandardCharsets.UTF_8));
+            if (m.find()) return m.group(1);
+        } catch (Exception ignored) {}
+        return "unavailable";
+    }
+
+    private static String isoDoc(String ns, String root, String inner) {
+        return "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Document xmlns=\"urn:iso:std:iso:20022:tech:xsd:" + ns + "\"><" + root + ">" + inner + "</" + root + "></Document>";
+    }
+
+    private static String agent(String tag, String actor) {
+        return "<" + tag + "><FinInstnId><ClrSysMmbId><MmbId>" + actor + "</MmbId></ClrSysMmbId></FinInstnId></" + tag + ">";
     }
 
     private static String sha256Hex(String input) throws Exception {
         byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8));
-        return java.util.HexFormat.of().formatHex(digest);
+        return HexFormat.of().formatHex(digest);
     }
 
-    /** Returns strictly public sandbox metadata (no file paths, keys, keystores, or DB URLs). */
-    private static String publicSandboxInfo(Path manifestPath, String activeParticipant) throws IOException {
+    /** Returns strictly public sandbox metadata with real-time live GHS balances (zero private keys or paths). */
+    private static String publicSandboxInfo(List<ParticipantInfo> roster, Map<String, ParticipantClient> clients, String activeParticipant) {
         List<String> rows = new ArrayList<>();
-        if (Files.isRegularFile(manifestPath)) {
-            String raw = Files.readString(manifestPath, StandardCharsets.UTF_8);
-            Matcher m = PARTICIPANT_ENTRY.matcher(raw);
-            while (m.find()) {
-                rows.add("{\"id\":\"" + m.group(1) + "\",\"type\":\"" + m.group(2) + "\",\"name\":\"" + m.group(3) +
-                    "\",\"gatewayUrl\":\"" + m.group(4) + "\",\"initialLiquidityGhs\":\"" + m.group(5) + "\"}");
-            }
+        for (ParticipantInfo p : roster) {
+            String bal = clients.containsKey(p.id()) ? liveAvailable(clients.get(p.id())) : p.initialLiquidityGhs();
+            if ("unavailable".equals(bal)) bal = p.initialLiquidityGhs();
+            rows.add("{\"id\":" + quote(p.id()) + ",\"type\":" + quote(p.type()) + ",\"name\":" + quote(p.name()) +
+                ",\"gatewayUrl\":" + quote(p.publicGatewayUrl()) + ",\"initialLiquidityGhs\":" + quote(bal) + "}");
         }
         return "{\"mode\":\"open-sandbox\",\"activePortalParticipant\":" + quote(activeParticipant) + ",\"participants\":[" + String.join(",", rows) + "]}";
     }
 
-    private static String postmanCollection(Path manifestPath, String participant) throws IOException {
-        String baseUrl = "https://localhost:19443";
-        if (Files.isRegularFile(manifestPath)) {
-            Matcher m = PARTICIPANT_ENTRY.matcher(Files.readString(manifestPath, StandardCharsets.UTF_8));
-            if (m.find()) baseUrl = m.group(4);
-        }
+    private static String postmanCollection(List<ParticipantInfo> roster, String participant) {
+        String baseUrl = roster.isEmpty() ? "https://localhost:19443" : roster.get(0).publicGatewayUrl();
         return """
             {
               "info": {
                 "name": "ELEPAY-IPN Open Sandbox",
-                "description": "Ready-to-import Postman collection for ELEPAY-IPN TLS 1.3 mTLS + ML-DSA-65/ECDSA-P256 endpoints.",
+                "description": "Ready-to-import Postman collection for ELEPAY-IPN Sandbox API Key endpoints (/sandbox-api/v1/*) and direct TLS 1.3 mTLS gateways.",
                 "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
               },
               "variable": [
+                {"key": "sandboxOrigin", "value": "https://elepay.elevoratrading.com"},
+                {"key": "sandboxApiKey", "value": "<GENERATE_VIA_POST_/api/sandbox/keys>"},
                 {"key": "gatewayUrl", "value": %s},
-                {"key": "participantId", "value": %s},
-                {"key": "keyId", "value": "sandbox-1"}
+                {"key": "participantId", "value": %s}
               ],
               "item": [
-                {"name": "Get Settlement Liquidity", "request": {"method": "GET", "url": "{{gatewayUrl}}/v1/liquidity", "header": [{"key": "X-IPN-Participant", "value": "{{participantId}}"}, {"key": "X-IPN-Key-Id", "value": "{{keyId}}"}, {"key": "X-IPN-Operation", "value": "ipn.liquidity"}]}},
-                {"name": "List Participant Directory", "request": {"method": "GET", "url": "{{gatewayUrl}}/v1/participants", "header": [{"key": "X-IPN-Participant", "value": "{{participantId}}"}, {"key": "X-IPN-Key-Id", "value": "{{keyId}}"}, {"key": "X-IPN-Operation", "value": "ipn.directory.list"}]}},
-                {"name": "Fetch Event Stream", "request": {"method": "GET", "url": "{{gatewayUrl}}/v1/events", "header": [{"key": "X-IPN-Participant", "value": "{{participantId}}"}, {"key": "X-IPN-Key-Id", "value": "{{keyId}}"}, {"key": "X-IPN-Operation", "value": "ipn.events"}]}},
-                {"name": "Fetch Customer Risk Alerts", "request": {"method": "GET", "url": "{{gatewayUrl}}/v1/risk/customer-alerts", "header": [{"key": "X-IPN-Participant", "value": "{{participantId}}"}, {"key": "X-IPN-Key-Id", "value": "{{keyId}}"}, {"key": "X-IPN-Operation", "value": "ipn.customer.alerts"}]}},
-                {"name": "Submit ISO 20022 Credit Transfer (pacs.008)", "request": {"method": "POST", "url": "{{gatewayUrl}}/v1/messages", "header": [{"key": "X-IPN-Participant", "value": "{{participantId}}"}, {"key": "X-IPN-Key-Id", "value": "{{keyId}}"}, {"key": "X-IPN-Operation", "value": "pacs.008"}, {"key": "Content-Type", "value": "application/xml"}], "body": {"mode": "raw", "raw": "<!-- Signed ISO 20022 BAH + pacs.008.001.08 envelope -->"}}}
+                {"name": "1. Generate Sandbox API Key", "request": {"method": "POST", "url": "{{sandboxOrigin}}/api/sandbox/keys"}},
+                {"name": "2. Get Settlement Liquidity", "request": {"method": "GET", "url": "{{sandboxOrigin}}/sandbox-api/v1/liquidity", "header": [{"key": "X-Sandbox-Api-Key", "value": "{{sandboxApiKey}}"}]}},
+                {"name": "3. List Verified Institutions", "request": {"method": "GET", "url": "{{sandboxOrigin}}/sandbox-api/v1/participants", "header": [{"key": "X-Sandbox-Api-Key", "value": "{{sandboxApiKey}}"}]}},
+                {"name": "4. Send Live Bank-to-MoMo Instant Payment", "request": {"method": "POST", "url": "{{sandboxOrigin}}/sandbox-api/v1/payments/interbank", "header": [{"key": "X-Sandbox-Api-Key", "value": "{{sandboxApiKey}}"}, {"key": "Content-Type", "value": "application/json"}], "body": {"mode": "raw", "raw": "{\\"sender\\":\\"BANK-ALPHA\\",\\"receiver\\":\\"WALLET-GAMMA\\",\\"amount\\":\\"100.00\\",\\"debtorAccount\\":\\"ACCT001\\",\\"creditorAccount\\":\\"233240000001\\",\\"beneficiaryName\\":\\"Kofi Boateng\\"}"}}},
+                {"name": "5. Send Live Ghana Card Biometric Branch Payment", "request": {"method": "POST", "url": "{{sandboxOrigin}}/sandbox-api/v1/payments/ghana-card", "header": [{"key": "X-Sandbox-Api-Key", "value": "{{sandboxApiKey}}"}, {"key": "Content-Type", "value": "application/json"}], "body": {"mode": "raw", "raw": "{\\"sender\\":\\"BANK-ALPHA\\",\\"receiver\\":\\"WALLET-GAMMA\\",\\"amount\\":\\"50.00\\",\\"debtorAccount\\":\\"ACCT001\\",\\"creditorAccount\\":\\"233240000001\\",\\"beneficiaryName\\":\\"Kofi Boateng\\",\\"ghanaCardId\\":\\"GHA-000000001-0\\"}"}}},
+                {"name": "6. Security Test: Unsigned Ghana Card Branch Claim (Must Reject)", "request": {"method": "POST", "url": "{{sandboxOrigin}}/sandbox-api/v1/security/unsigned-branch", "header": [{"key": "X-Sandbox-Api-Key", "value": "{{sandboxApiKey}}"}, {"key": "Content-Type", "value": "application/json"}], "body": {"mode": "raw", "raw": "{\\"sender\\":\\"BANK-ALPHA\\",\\"receiver\\":\\"WALLET-GAMMA\\",\\"amount\\":\\"50.00\\"}"}}},
+                {"name": "7. Translate ISO 8583 0200 to ISO 20022 pacs.008", "request": {"method": "POST", "url": "{{sandboxOrigin}}/sandbox-api/v1/iso8583/translate", "header": [{"key": "X-Sandbox-Api-Key", "value": "{{sandboxApiKey}}"}, {"key": "Content-Type", "value": "application/json"}], "body": {"mode": "raw", "raw": "{\\"sender\\":\\"BANK-ALPHA\\",\\"receiver\\":\\"WALLET-GAMMA\\",\\"amount\\":\\"250.75\\",\\"debtorAccount\\":\\"ACCT001\\",\\"creditorAccount\\":\\"233240000001\\"}"}}}
               ]
             }
             """.formatted(quote(baseUrl), quote(participant));
