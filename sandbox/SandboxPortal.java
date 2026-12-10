@@ -19,26 +19,34 @@ import java.security.spec.X509EncodedKeySpec;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
 
 /**
- * Open-sandbox browser bridge for the real ELEPAY-IPN institutional portal (portals/).
+ * Open-sandbox web hub (/) and live ELEPAY-IPN institutional portal (/portal).
  * Connects to a live sandbox participant gateway over TLS 1.3 mTLS + ML-DSA-65/ECDSA signatures
- * using PortalReads.forClient(...) — zero database access, zero hard-coded settings.
+ * using PortalReads.forClient(...) — zero database access, zero hard-coded settings, and zero
+ * private key paths exposed in /api/sandbox/info.
  */
 public final class SandboxPortal {
-    private static final Map<String, String> ASSETS = Map.of(
-        "/", "index.html",
-        "/index.html", "index.html",
-        "/portal.css", "portal.css",
-        "/portal.js", "portal.js",
-        "/portal-model.mjs", "portal-model.mjs"
+    private static final Map<String, Path> PUBLIC_ASSETS = Map.of(
+        "/", Path.of("sandbox", "web", "index.html"),
+        "/index.html", Path.of("sandbox", "web", "index.html"),
+        "/sandbox.css", Path.of("sandbox", "web", "sandbox.css"),
+        "/sandbox.js", Path.of("sandbox", "web", "sandbox.js"),
+        "/portal", Path.of("portals", "index.html"),
+        "/portal/", Path.of("portals", "index.html"),
+        "/portal.css", Path.of("portals", "portal.css"),
+        "/portal.js", Path.of("portals", "portal.js"),
+        "/portal-model.mjs", Path.of("portals", "portal-model.mjs")
     );
     private static final Map<String, PortalReads.Read> READS = Map.of(
         "/read/liquidity", PortalReads.Read.LIQUIDITY,
@@ -56,6 +64,8 @@ public final class SandboxPortal {
         "/inquiry/claimLocalDispatch", PortalReads.Inquiry.CLAIM_LOCAL_DISPATCH
     );
     private static final Pattern INQUIRY_BODY = Pattern.compile("\\{\"kind\":\"([a-zA-Z]+)\",\"reference\":\"([0-9a-f-]{36})\"\\}");
+    private static final Pattern PARTICIPANT_ENTRY = Pattern.compile(
+        "\\{\"id\":\"([^\"]+)\",\"type\":\"([^\"]+)\",\"name\":\"([^\"]+)\",\"gatewayUrl\":\"([^\"]+)\",\"initialLiquidityGhs\":\"([^\"]+)\"");
 
     public static void main(String[] args) throws Exception {
         if (args.length < 6) {
@@ -68,6 +78,7 @@ public final class SandboxPortal {
         URI gatewayOrigin = URI.create(args[3]);
         Path keysDir = Path.of(args[4]);
         Duration timeout = Duration.ofSeconds(Long.parseLong(args[5]));
+        Path manifestPath = keysDir.getParent().resolve("sandbox-manifest.json");
         String slug = participant.toLowerCase().replace('-', '_');
         char[] pass = Files.readString(keysDir.resolve("store.pass"), StandardCharsets.US_ASCII).trim().toCharArray();
 
@@ -98,7 +109,7 @@ public final class SandboxPortal {
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/", ex -> {
             try {
-                handle(ex, reads, participant, scope);
+                handle(ex, reads, participant, scope, manifestPath);
             } catch (Exception err) {
                 err.printStackTrace(System.err);
                 send(ex, 503, "application/json", "{\"error\":\"unavailable\"}".getBytes(StandardCharsets.UTF_8));
@@ -107,18 +118,23 @@ public final class SandboxPortal {
             }
         });
         server.start();
-        System.out.println("ELEPAY-IPN Sandbox Portal listening on http://" + bindHost + ":" + port + " (connected to " + participant + " at " + gatewayOrigin + ")");
+        System.out.println("ELEPAY-IPN Sandbox Hub & Portal listening on http://" + bindHost + ":" + port + " (connected to " + participant + " at " + gatewayOrigin + ")");
     }
 
-    private static void handle(HttpExchange x, PortalReads reads, String participant, String scope) throws Exception {
+    private static void handle(HttpExchange x, PortalReads reads, String participant, String scope, Path manifestPath) throws Exception {
         String method = x.getRequestMethod();
         String path = x.getRequestURI().getPath();
         String query = x.getRequestURI().getRawQuery();
 
-        if ("GET".equals(method) && ASSETS.containsKey(path)) {
-            String asset = ASSETS.get(path);
-            String type = asset.endsWith(".html") ? "text/html" : asset.endsWith(".css") ? "text/css" : "text/javascript";
-            send(x, 200, type, Files.readAllBytes(Path.of("portals", asset)));
+        if ("GET".equals(method) && PUBLIC_ASSETS.containsKey(path)) {
+            Path asset = PUBLIC_ASSETS.get(path);
+            String name = asset.getFileName().toString();
+            String type = name.endsWith(".html") ? "text/html" : name.endsWith(".css") ? "text/css" : "text/javascript";
+            send(x, 200, type, Files.readAllBytes(asset));
+            return;
+        }
+        if ("GET".equals(method) && "/api/sandbox/info".equals(path)) {
+            send(x, 200, "application/json", publicSandboxInfo(manifestPath).getBytes(StandardCharsets.UTF_8));
             return;
         }
         if ("GET".equals(method) && "/session".equals(path)) {
@@ -161,6 +177,20 @@ public final class SandboxPortal {
             return;
         }
         send(x, 404, "application/json", "{\"error\":\"not_found\"}".getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Returns strictly public sandbox metadata (no file paths, keys, keystores, or DB URLs). */
+    private static String publicSandboxInfo(Path manifestPath) throws IOException {
+        List<String> rows = new ArrayList<>();
+        if (Files.isRegularFile(manifestPath)) {
+            String raw = Files.readString(manifestPath, StandardCharsets.UTF_8);
+            Matcher m = PARTICIPANT_ENTRY.matcher(raw);
+            while (m.find()) {
+                rows.add("{\"id\":\"" + m.group(1) + "\",\"type\":\"" + m.group(2) + "\",\"name\":\"" + m.group(3) +
+                    "\",\"gatewayUrl\":\"" + m.group(4) + "\",\"initialLiquidityGhs\":\"" + m.group(5) + "\"}");
+            }
+        }
+        return "{\"mode\":\"open-sandbox\",\"participants\":[" + String.join(",", rows) + "]}";
     }
 
     private static SSLContext mutualTls(Path ksPath, Path tsPath, char[] pass) throws Exception {
