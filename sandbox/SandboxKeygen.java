@@ -129,7 +129,7 @@ public final class SandboxKeygen {
 
     private static KeyPair ecKeyPair() throws Exception {
         KeyPairGenerator g = KeyPairGenerator.getInstance("EC");
-        g.initialize(new ECGenParameterSpec("secp384r1"));
+        g.initialize(new ECGenParameterSpec("secp256r1"));
         return g.generateKeyPair();
     }
 
@@ -143,8 +143,8 @@ public final class SandboxKeygen {
     }
 
     private static void generateCert(Path dir, String alias, String san, String eku, String pass, int days) throws Exception {
-        run("keytool", "-genkeypair", "-alias", alias, "-keyalg", "EC", "-groupname", "secp384r1",
-            "-sigalg", "SHA384withECDSA", "-dname", "CN=" + alias + ",O=ELEPAY-IPN-SANDBOX",
+        run("keytool", "-genkeypair", "-alias", alias, "-keyalg", "EC", "-groupname", "secp256r1",
+            "-sigalg", "SHA256withECDSA", "-dname", "CN=" + alias + ",O=ELEPAY-IPN-SANDBOX",
             "-validity", String.valueOf(days), "-storetype", "PKCS12",
             "-keystore", dir.resolve(alias + ".p12").toString(),
             "-storepass", pass, "-keypass", pass,

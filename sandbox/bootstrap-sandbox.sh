@@ -244,10 +244,15 @@ done
 
 # Wait for the last gateway port to accept TCP
 last_port=$((port - 1))
+gw_ready=0
 for _ in $(seq 1 60); do
-  (exec 3<>"/dev/tcp/127.0.0.1/$last_port") 2>/dev/null && break
+  if (exec 3<>"/dev/tcp/127.0.0.1/$last_port") 2>/dev/null; then gw_ready=1; break; fi
   sleep 0.5
 done
+if [[ "$gw_ready" -ne 1 ]]; then
+  echo "ERROR: Gateway port $last_port did not open. Check $LOGS_DIR/gateway-*.log" >&2
+  exit 1
+fi
 
 # Write manifest
 {

@@ -93,7 +93,7 @@ public final class SandboxPortal {
                 Signature s = Signature.getInstance("ML-DSA-65"); s.initSign(pqPriv); s.update(input); return s.sign();
             }
             @Override public byte[] ec(byte[] input) throws java.security.GeneralSecurityException {
-                Signature s = Signature.getInstance("SHA384withECDSA"); s.initSign(ecPriv); s.update(input); return s.sign();
+                Signature s = Signature.getInstance("SHA256withECDSA"); s.initSign(ecPriv); s.update(input); return s.sign();
             }
         };
         Instant validFrom = Instant.now().minus(Duration.ofHours(2));
@@ -126,6 +126,11 @@ public final class SandboxPortal {
         String path = x.getRequestURI().getPath();
         String query = x.getRequestURI().getRawQuery();
 
+        if ("GET".equals(method) && "/portal/".equals(path)) {
+            x.getResponseHeaders().set("Location", "/portal");
+            x.sendResponseHeaders(302, -1);
+            return;
+        }
         if ("GET".equals(method) && PUBLIC_ASSETS.containsKey(path)) {
             Path asset = PUBLIC_ASSETS.get(path);
             String name = asset.getFileName().toString();

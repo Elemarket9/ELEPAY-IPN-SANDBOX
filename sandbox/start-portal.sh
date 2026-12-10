@@ -52,8 +52,16 @@ if [[ "$DAEMON" -eq 1 ]]; then
     "$SANDBOX_PORTAL_GATEWAY_URL" "$KEYS_DIR" "$SANDBOX_PORTAL_TIMEOUT_SECONDS" \
     > "$LOGS_DIR/portal.log" 2>&1 &
   echo $! > "$SANDBOX_DATA_DIR/portal.pid"
-  sleep 2
+  ready=0
+  for _ in $(seq 1 40); do
+    if (exec 3<>"/dev/tcp/127.0.0.1/$SANDBOX_PORTAL_PORT") 2>/dev/null; then ready=1; break; fi
+    sleep 0.5
+  done
   cat "$LOGS_DIR/portal.log"
+  if [[ "$ready" -ne 1 ]]; then
+    echo "ERROR: Portal did not open port $SANDBOX_PORTAL_PORT. Check $LOGS_DIR/portal.log" >&2
+    exit 1
+  fi
   echo "Portal running in background (PID $(cat "$SANDBOX_DATA_DIR/portal.pid")). Log: $LOGS_DIR/portal.log"
 else
   exec java -Xmx"$SANDBOX_JVM_XMX" -cp "$CP" sandbox/SandboxPortal.java \
