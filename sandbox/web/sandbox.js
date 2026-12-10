@@ -304,6 +304,7 @@ document.getElementById("btn-gen-key").addEventListener("click", async () => {
   const btn = document.getElementById("btn-gen-key");
   const val = document.getElementById("apikey-value");
   const copyBtn = document.getElementById("btn-copy-key");
+  const portalBtn = document.getElementById("btn-open-portal");
   const hint = document.getElementById("apikey-hint");
   btn.disabled = true;
   btn.textContent = "Generating…";
@@ -315,7 +316,8 @@ document.getElementById("btn-gen-key").addEventListener("click", async () => {
     val.textContent = data.apiKey;
     val.hidden = false;
     copyBtn.hidden = false;
-    hint.textContent = "Active sandbox key generated! All code snippets below are now filled with your key.";
+    portalBtn.hidden = false;
+    hint.textContent = "Active sandbox key generated! All code snippets below are filled, and Institutional Portal access is unlocked.";
     renderSnippet();
   } catch (err) {
     hint.textContent = "Could not generate key: " + String(err);
@@ -323,6 +325,14 @@ document.getElementById("btn-gen-key").addEventListener("click", async () => {
     btn.disabled = false;
     btn.textContent = "Regenerate Key";
   }
+});
+document.getElementById("btn-open-portal").addEventListener("click", async () => {
+  const res = await fetch("/api/sandbox/portal-session", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ apiKey: sandboxApiKey })
+  });
+  if (res.ok) location.href = "/portal";
 });
 document.getElementById("btn-copy-key").addEventListener("click", async () => {
   const btn = document.getElementById("btn-copy-key");

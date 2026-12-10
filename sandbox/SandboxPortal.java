@@ -98,7 +98,9 @@ public final class SandboxPortal {
     private static final DateTimeFormatter ISO8583_TS = DateTimeFormatter.ofPattern("MMddHHmmss").withZone(ZoneOffset.UTC);
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final Map<String, String> API_KEY_DIGESTS = new ConcurrentHashMap<>();
+    private static final Map<String, String> PORTAL_SESSIONS = new ConcurrentHashMap<>();
     private static final int MAX_API_KEYS = Integer.parseInt(System.getenv().getOrDefault("SANDBOX_MAX_API_KEYS", "500"));
+    private static final boolean PORTAL_ENABLED = Boolean.parseBoolean(System.getenv().getOrDefault("SANDBOX_ENABLE_PORTAL", "true"));
     private static final long POLL_MS = Long.parseLong(System.getenv().getOrDefault("SANDBOX_POLL_MS", "150"));
 
     private record ParticipantInfo(String id, String type, String name, String publicGatewayUrl, String initialLiquidityGhs, int port) {}
@@ -196,6 +198,33 @@ public final class SandboxPortal {
             x.sendResponseHeaders(302, -1);
             return;
         }
+        if ("POST".equals(method) && "/api/sandbox/portal-session".equals(path)) {
+            if (!PORTAL_ENABLED) {
+                send(x, 403, "application/json", "{\"error\":\"portal_disabled\"}".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            String body = new String(x.getRequestBody().readNBytes(1024), StandardCharsets.UTF_8);
+            String supplied = jsonField(body, "apiKey");
+            if (supplied == null || supplied.isBlank() || !API_KEY_DIGESTS.containsKey(sha256Hex(supplied.trim()))) {
+                send(x, 401, "application/json", "{\"error\":\"valid_sandbox_api_key_required\"}".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            if (PORTAL_SESSIONS.size() >= MAX_API_KEYS) PORTAL_SESSIONS.clear();
+            byte[] raw = new byte[24];
+            RANDOM.nextBytes(raw);
+            String sid = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
+            PORTAL_SESSIONS.put(sha256Hex(sid), participant);
+            x.getResponseHeaders().add("Set-Cookie", "ipn_sbx_portal=" + sid + "; Path=/; HttpOnly; SameSite=Strict");
+            send(x, 200, "application/json", "{\"ok\":true,\"redirect\":\"/portal\"}".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        if ("/portal".equals(path)) {
+            if (!PORTAL_ENABLED || !hasValidPortalCookie(x)) {
+                x.getResponseHeaders().set("Location", "/#explorer");
+                x.sendResponseHeaders(302, -1);
+                return;
+            }
+        }
         if ("GET".equals(method) && PUBLIC_ASSETS.containsKey(path)) {
             Path asset = PUBLIC_ASSETS.get(path);
             String name = asset.getFileName().toString();
@@ -244,6 +273,10 @@ public final class SandboxPortal {
             return;
         }
         if ("GET".equals(method) && "/session".equals(path)) {
+            if (!PORTAL_ENABLED || !hasValidPortalCookie(x)) {
+                send(x, 401, "application/json", "{\"error\":\"portal_authentication_required\"}".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
             String session = """
                 {"schema":"ipn-portal-session-v1","identity":{"displayName":"%s (Open Sandbox)","scope":"%s"},
                 "environment":"open-sandbox","views":["participant"],"endpoints":{"participant":{
@@ -255,7 +288,7 @@ public final class SandboxPortal {
             send(x, 200, "application/json", session.getBytes(StandardCharsets.UTF_8));
             return;
         }
-        if (!scope.equals(x.getRequestHeaders().getFirst("X-IPN-Portal-Scope"))) {
+        if (!PORTAL_ENABLED || !hasValidPortalCookie(x) || !scope.equals(x.getRequestHeaders().getFirst("X-IPN-Portal-Scope"))) {
             send(x, 403, "application/json", "{\"error\":\"scope_mismatch\"}".getBytes(StandardCharsets.UTF_8));
             return;
         }
@@ -556,6 +589,19 @@ public final class SandboxPortal {
 
     private static String agent(String tag, String actor) {
         return "<" + tag + "><FinInstnId><ClrSysMmbId><MmbId>" + actor + "</MmbId></ClrSysMmbId></FinInstnId></" + tag + ">";
+    }
+
+    private static boolean hasValidPortalCookie(HttpExchange x) throws Exception {
+        String cookieHeader = x.getRequestHeaders().getFirst("Cookie");
+        if (cookieHeader == null || cookieHeader.isBlank()) return false;
+        for (String part : cookieHeader.split(";")) {
+            String trimmed = part.trim();
+            if (trimmed.startsWith("ipn_sbx_portal=")) {
+                String sid = trimmed.substring("ipn_sbx_portal=".length()).trim();
+                if (!sid.isEmpty() && PORTAL_SESSIONS.containsKey(sha256Hex(sid))) return true;
+            }
+        }
+        return false;
     }
 
     private static String sha256Hex(String input) throws Exception {

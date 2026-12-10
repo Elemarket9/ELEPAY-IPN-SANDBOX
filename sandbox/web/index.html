@@ -21,8 +21,7 @@
         <a href="#institutions">Institutions</a>
         <a href="#connect">Connect</a>
         <a href="#security">Red Team</a>
-        <a class="btn btn-secondary" href="/api/sandbox/postman-collection.json">Postman JSON ↓</a>
-        <a class="btn btn-primary" href="/portal">Open Live Portal →</a>
+        <a class="btn btn-primary" href="/api/sandbox/postman-collection.json">Postman JSON ↓</a>
       </nav>
     </div>
   </header>
@@ -40,8 +39,8 @@
             </p>
             <div class="hero-actions">
               <a class="btn btn-primary" href="#explorer">Try Live APIs Now</a>
-              <a class="btn btn-secondary" href="/portal">Open Institutional Portal</a>
-              <a class="btn btn-ghost" href="/api/sandbox/postman-collection.json">Download Postman Collection</a>
+              <a class="btn btn-secondary" href="/api/sandbox/postman-collection.json">Download Postman Collection</a>
+              <a class="btn btn-ghost" href="https://github.com/Elemarket9/ELEPAY-IPN-SANDBOX" target="_blank" rel="noopener noreferrer">GitHub Repo ↗</a>
             </div>
           </div>
           <div class="status-card">
@@ -76,12 +75,13 @@
         <div class="apikey-bar">
           <div>
             <strong>Sandbox API Key (Test Only)</strong>
-            <div class="muted" id="apikey-hint">Click to generate an instant key for Postman / cURL / SDK testing — auto-fills all code snippets below.</div>
+            <div class="muted" id="apikey-hint">Click to generate an instant key for Postman / cURL / SDK testing — also unlocks the Institutional Portal.</div>
           </div>
           <div class="apikey-actions">
             <code id="apikey-value" hidden></code>
             <button type="button" class="btn btn-primary" id="btn-gen-key">Generate Sandbox API Key</button>
             <button type="button" class="btn btn-ghost btn-sm" id="btn-copy-key" hidden>Copy Key</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-open-portal" hidden>Open Portal With Key →</button>
           </div>
         </div>
 
@@ -220,7 +220,6 @@ cp sandbox/sandbox.env.example sandbox/sandbox.env
     <div class="container footer-inner">
       <div>ELEPAY-IPN Open Sandbox · Test funds only · Zero production secrets on this host</div>
       <div>
-        <a href="/portal">Live Institutional Portal</a> ·
         <a href="/api/sandbox/info">Sandbox Info JSON</a> ·
         <a href="/api/sandbox/postman-collection.json">Postman Collection</a> ·
         <a href="https://github.com/Elemarket9/ELEPAY-IPN-SANDBOX" target="_blank" rel="noopener noreferrer">GitHub</a>
