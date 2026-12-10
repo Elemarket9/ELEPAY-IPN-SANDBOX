@@ -92,34 +92,48 @@ function cell(text, cls) {
   return td;
 }
 
+let sandboxApiKey = "<YOUR_SANDBOX_API_KEY>";
+
+function sandboxApiPath(item) {
+  return ({
+    liquidity: "/sandbox-api/v1/liquidity",
+    directory: "/sandbox-api/v1/participants",
+    events: "/sandbox-api/v1/events",
+    risk: "/sandbox-api/v1/risk/customer-alerts",
+    alerts: "/sandbox-api/v1/liquidity/alerts",
+    "translate-8583": "/sandbox-api/v1/iso8583/translate"
+  })[item.id] || null;
+}
+
 function snippetFor(item, lang) {
-  const url = item.id === "translate-8583"
-    ? `${location.origin}/api/sandbox/try`
-    : `${gatewayBase}${item.path}`;
-  if (item.id === "translate-8583") {
-    const body = JSON.stringify({
-      operation: "translate-8583",
-      sender: document.getElementById("f-sender")?.value || activeParticipant,
-      receiver: document.getElementById("f-receiver")?.value || "WALLET-GAMMA",
-      amount: document.getElementById("f-amount")?.value || "250.75",
-      debtorAccount: document.getElementById("f-from")?.value || "ACCT-001001",
-      creditorAccount: document.getElementById("f-to")?.value || "233240000001"
-    });
-    if (lang === "curl") return `curl -sS -X POST "${url}" \\\n  -H "Content-Type: application/json" \\\n  -d '${body}'`;
-    if (lang === "node") return `const res = await fetch("${url}", {\n  method: "POST",\n  headers: { "Content-Type": "application/json" },\n  body: JSON.stringify(${body})\n});\nconsole.log(await res.json());`;
-    if (lang === "python") return `import requests\nr = requests.post("${url}", json=${body})\nprint(r.json()["iso20022Xml"])`;
-    return `// Using ELEPAY-IPN CLI:\njava -jar ipn-app/target/ipn-app.jar iso8583-translate`;
+  const sbxPath = sandboxApiPath(item);
+  if (sbxPath) {
+    const url = `${location.origin}${sbxPath}`;
+    if (item.id === "translate-8583") {
+      const body = JSON.stringify({
+        sender: document.getElementById("f-sender")?.value || activeParticipant,
+        receiver: document.getElementById("f-receiver")?.value || "WALLET-GAMMA",
+        amount: document.getElementById("f-amount")?.value || "250.75",
+        debtorAccount: document.getElementById("f-from")?.value || "ACCT-001001",
+        creditorAccount: document.getElementById("f-to")?.value || "233240000001"
+      });
+      if (lang === "curl") return `curl -sS -X POST "${url}" \\\n  -H "X-Sandbox-Api-Key: ${sandboxApiKey}" \\\n  -H "Content-Type: application/json" \\\n  -d '${body}'`;
+      if (lang === "node") return `const res = await fetch("${url}", {\n  method: "POST",\n  headers: { "X-Sandbox-Api-Key": "${sandboxApiKey}", "Content-Type": "application/json" },\n  body: JSON.stringify(${body})\n});\nconsole.log(await res.json());`;
+      if (lang === "python") return `import requests\nr = requests.post("${url}", headers={"X-Sandbox-Api-Key": "${sandboxApiKey}"}, json=${body})\nprint(r.json()["iso20022Xml"])`;
+      return `HttpRequest req = HttpRequest.newBuilder(URI.create("${url}"))\n    .header("X-Sandbox-Api-Key", "${sandboxApiKey}")\n    .header("Content-Type", "application/json")\n    .POST(HttpRequest.BodyPublishers.ofString(${JSON.stringify(body)})).build();`;
+    }
+    if (lang === "curl") return `curl -sS "${url}" \\\n  -H "X-Sandbox-Api-Key: ${sandboxApiKey}"`;
+    if (lang === "node") return `const res = await fetch("${url}", {\n  headers: { "X-Sandbox-Api-Key": "${sandboxApiKey}" }\n});\nconsole.log(await res.json());`;
+    if (lang === "python") return `import requests\nr = requests.get("${url}", headers={"X-Sandbox-Api-Key": "${sandboxApiKey}"})\nprint(r.status_code, r.json())`;
+    return `HttpRequest req = HttpRequest.newBuilder(URI.create("${url}"))\n    .header("X-Sandbox-Api-Key", "${sandboxApiKey}")\n    .GET().build();`;
   }
+  const url = `${gatewayBase}${item.path}`;
   if (lang === "curl") {
     return `curl --tlsv1.3 --cert client.pem --key client.key --cacert server-ca.pem \\\n  -X ${item.method} "${url}" \\\n  -H "X-IPN-Participant: ${activeParticipant}" \\\n  -H "X-IPN-Key-Id: sandbox-1" \\\n  -H "X-IPN-Operation: ${item.opCode}" \\\n  -H "X-IPN-Request-Id: $(uuidgen)" \\\n  -H "X-IPN-Timestamp: $(date -u +%Y-%m-%dT%H:%M:%SZ)" \\\n  -H "X-IPN-Sig-PQ: <base64-ml-dsa-65>" \\\n  -H "X-IPN-Sig-EC: <base64-ecdsa-p256>"`;
   }
-  if (lang === "node") {
-    return `// Browser-safe live sandbox try-it call:\nconst res = await fetch("${location.origin}/api/sandbox/try", {\n  method: "POST",\n  headers: { "Content-Type": "application/json" },\n  body: JSON.stringify({ operation: "${item.id}" })\n});\nconsole.log(await res.json());`;
-  }
-  if (lang === "python") {
-    return `import requests\n# Direct mTLS call (or use /api/sandbox/try for quick sandbox tests):\nr = requests.post("${location.origin}/api/sandbox/try", json={"operation": "${item.id}"})\nprint(r.status_code, r.json())`;
-  }
-  return `// Native Java 25 ParticipantClient (mTLS 1.3 + ML-DSA-65 + ECDSA P-256):\nParticipantClient client = new ParticipantClient(\n    URI.create("${gatewayBase}"), "${activeParticipant}", "sandbox-1",\n    SigningDomain.development(), Clock.systemUTC(), sslContext, signer, trust, Duration.ofSeconds(15)\n);\nvar reply = client.send(client.prepare(ParticipantClient.Operation.LIQUIDITY, new byte[0]));`;
+  if (lang === "node") return `// Production/Direct mTLS endpoint: ${item.method} ${url}\n// Requires TLS 1.3 mTLS client certificate + ML-DSA-65 & ECDSA P-256 signatures.`;
+  if (lang === "python") return `# Production/Direct mTLS endpoint: ${item.method} ${url}\n# Requires TLS 1.3 mTLS client certificate + ML-DSA-65 & ECDSA P-256 signatures.`;
+  return `// Native Java 25 ParticipantClient (mTLS 1.3 + ML-DSA-65 + ECDSA P-256):\nParticipantClient client = new ParticipantClient(\n    URI.create("${gatewayBase}"), "${activeParticipant}", "sandbox-1",\n    SigningDomain.development(), Clock.systemUTC(), sslContext, signer, trust, Duration.ofSeconds(15)\n);`;
 }
 
 function renderSidebar() {
@@ -297,6 +311,41 @@ document.getElementById("btn-copy").addEventListener("click", async () => {
 for (const id of ["f-sender", "f-receiver", "f-amount", "f-from", "f-to"]) {
   document.getElementById(id).addEventListener("input", renderSnippet);
 }
+
+document.getElementById("btn-gen-key").addEventListener("click", async () => {
+  const btn = document.getElementById("btn-gen-key");
+  const val = document.getElementById("apikey-value");
+  const copyBtn = document.getElementById("btn-copy-key");
+  const hint = document.getElementById("apikey-hint");
+  btn.disabled = true;
+  btn.textContent = "Generating…";
+  try {
+    const res = await fetch("/api/sandbox/keys", { method: "POST" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    sandboxApiKey = data.apiKey;
+    val.textContent = data.apiKey;
+    val.hidden = false;
+    copyBtn.hidden = false;
+    hint.textContent = "Active sandbox key generated! All code snippets below are now filled with your key.";
+    renderSnippet();
+  } catch (err) {
+    hint.textContent = "Could not generate key: " + String(err);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Regenerate Key";
+  }
+});
+document.getElementById("btn-copy-key").addEventListener("click", async () => {
+  const btn = document.getElementById("btn-copy-key");
+  try {
+    await navigator.clipboard.writeText(sandboxApiKey);
+    btn.textContent = "Copied!";
+    setTimeout(() => { btn.textContent = "Copy Key"; }, 1500);
+  } catch {
+    btn.textContent = "Select & copy";
+  }
+});
 
 renderSidebar();
 renderPanel();

@@ -71,6 +71,8 @@ h3 { margin: 0 0 0.45rem; font-size: 1.08rem; }
 .section-intro { margin: 0 0 1.4rem; color: var(--muted); max-width: 74ch; }
 
 /* Interactive API Explorer */
+.apikey-bar { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; background: var(--card); border: 1px solid rgba(16, 185, 129, 0.35); border-radius: 10px; padding: 0.95rem 1.15rem; margin-bottom: 1.25rem; }
+.apikey-actions { display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap; }
 .explorer-shell { display: grid; grid-template-columns: 290px 1fr; gap: 1.25rem; align-items: start; }
 .api-sidebar { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 0.85rem; display: grid; gap: 0.9rem; }
 .api-group-title { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); padding: 0.25rem 0.45rem; }

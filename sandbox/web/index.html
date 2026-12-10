@@ -68,8 +68,20 @@
           <div>
             <h2>Interactive API Collections &amp; Try-It Console</h2>
             <p class="section-intro">
-              Select any API on the left and click <strong>Send Live Request</strong>. Your browser calls this sandbox server over HTTPS, which signs the request with ephemeral <code>ML-DSA-65 + ECDSA P-256</code> keys over real TLS 1.3 mTLS against the live switch.
+              Generate an instant <strong>Sandbox API Key</strong> (just like MTN MoMo Sandbox) to call <code>/sandbox-api/v1/*</code> from Postman, cURL, Python, Node.js, or Java — or click <strong>Send Live Request</strong> right here. Under the hood, every call is signed with <code>ML-DSA-65 + ECDSA P-256</code> over real TLS 1.3 mTLS.
             </p>
+          </div>
+        </div>
+
+        <div class="apikey-bar">
+          <div>
+            <strong>Sandbox API Key (Test Only)</strong>
+            <div class="muted" id="apikey-hint">Click to generate an instant key for Postman / cURL / SDK testing — auto-fills all code snippets below.</div>
+          </div>
+          <div class="apikey-actions">
+            <code id="apikey-value" hidden></code>
+            <button type="button" class="btn btn-primary" id="btn-gen-key">Generate Sandbox API Key</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-copy-key" hidden>Copy Key</button>
           </div>
         </div>
 

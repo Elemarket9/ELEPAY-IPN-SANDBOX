@@ -83,6 +83,9 @@ public final class SandboxPortal {
         "\\{\"id\":\"([^\"]+)\",\"type\":\"([^\"]+)\",\"name\":\"([^\"]+)\",\"gatewayUrl\":\"([^\"]+)\",\"initialLiquidityGhs\":\"([^\"]+)\"");
     private static final Pattern NATIVE_B64 = Pattern.compile("\"nativeBodyBase64\":\"([^\"]+)\"");
     private static final DateTimeFormatter ISO8583_TS = DateTimeFormatter.ofPattern("MMddHHmmss").withZone(ZoneOffset.UTC);
+    private static final java.security.SecureRandom RANDOM = new java.security.SecureRandom();
+    private static final Map<String, String> API_KEY_DIGESTS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final int MAX_API_KEYS = Integer.parseInt(System.getenv().getOrDefault("SANDBOX_MAX_API_KEYS", "500"));
 
     public static void main(String[] args) throws Exception {
         if (args.length < 6) {
@@ -160,6 +163,27 @@ public final class SandboxPortal {
             send(x, 200, "application/json", publicSandboxInfo(manifestPath, participant).getBytes(StandardCharsets.UTF_8));
             return;
         }
+        if ("POST".equals(method) && "/api/sandbox/keys".equals(path)) {
+            if (API_KEY_DIGESTS.size() >= MAX_API_KEYS) API_KEY_DIGESTS.clear();
+            byte[] raw = new byte[24];
+            RANDOM.nextBytes(raw);
+            String apiKey = "elp_sbx_" + Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
+            String keyId = UUID.randomUUID().toString();
+            API_KEY_DIGESTS.put(sha256Hex(apiKey), keyId);
+            String out = "{\"apiKeyId\":" + quote(keyId) + ",\"apiKey\":" + quote(apiKey) +
+                ",\"participant\":" + quote(participant) + ",\"header\":\"X-Sandbox-Api-Key\",\"mode\":\"sandbox-only\"}";
+            send(x, 201, "application/json", out.getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        if (path.startsWith("/sandbox-api/v1/")) {
+            String supplied = x.getRequestHeaders().getFirst("X-Sandbox-Api-Key");
+            if (supplied == null || supplied.isBlank() || !API_KEY_DIGESTS.containsKey(sha256Hex(supplied.trim()))) {
+                send(x, 401, "application/json", "{\"error\":\"unauthorized\",\"hint\":\"Generate a sandbox key via POST /api/sandbox/keys and pass header X-Sandbox-Api-Key\"}".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            handleApiKeyRequest(x, method, path, reads, translator, participant, scope);
+            return;
+        }
         if ("GET".equals(method) && "/api/sandbox/postman-collection.json".equals(path)) {
             x.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"elepay-ipn-sandbox.postman_collection.json\"");
             send(x, 200, "application/json", postmanCollection(manifestPath, participant).getBytes(StandardCharsets.UTF_8));
@@ -211,6 +235,24 @@ public final class SandboxPortal {
         send(x, 404, "application/json", "{\"error\":\"not_found\"}".getBytes(StandardCharsets.UTF_8));
     }
 
+    private static void handleApiKeyRequest(HttpExchange x, String method, String path, PortalReads reads, Iso8583Translator translator, String participant, String scope) throws Exception {
+        String op = switch (method + " " + path) {
+            case "GET /sandbox-api/v1/liquidity" -> "liquidity";
+            case "GET /sandbox-api/v1/participants" -> "directory";
+            case "GET /sandbox-api/v1/events" -> "events";
+            case "GET /sandbox-api/v1/risk/customer-alerts" -> "risk";
+            case "GET /sandbox-api/v1/liquidity/alerts" -> "alerts";
+            case "POST /sandbox-api/v1/iso8583/translate" -> "translate-8583";
+            default -> null;
+        };
+        if (op == null) {
+            send(x, 404, "application/json", "{\"error\":\"unknown_sandbox_endpoint\"}".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        String body = "POST".equals(method) ? new String(x.getRequestBody().readNBytes(4096), StandardCharsets.UTF_8) : "";
+        executeOperation(x, op, body, reads, translator, participant, scope);
+    }
+
     private static void handleTryIt(HttpExchange x, PortalReads reads, Iso8583Translator translator, String participant, String scope) throws Exception {
         String body = new String(x.getRequestBody().readNBytes(4096), StandardCharsets.UTF_8);
         String op = jsonField(body, "operation");
@@ -218,6 +260,10 @@ public final class SandboxPortal {
             send(x, 400, "application/json", "{\"error\":\"missing_operation\"}".getBytes(StandardCharsets.UTF_8));
             return;
         }
+        executeOperation(x, op, body, reads, translator, participant, scope);
+    }
+
+    private static void executeOperation(HttpExchange x, String op, String body, PortalReads reads, Iso8583Translator translator, String participant, String scope) throws Exception {
         long t0 = System.nanoTime();
         if (TRY_READS.containsKey(op)) {
             String envelope = reads.section(TRY_READS.get(op), scope, "0");
@@ -276,6 +322,11 @@ public final class SandboxPortal {
             return;
         }
         send(x, 400, "application/json", "{\"error\":\"unsupported_operation\"}".getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String sha256Hex(String input) throws Exception {
+        byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8));
+        return java.util.HexFormat.of().formatHex(digest);
     }
 
     /** Returns strictly public sandbox metadata (no file paths, keys, keystores, or DB URLs). */
