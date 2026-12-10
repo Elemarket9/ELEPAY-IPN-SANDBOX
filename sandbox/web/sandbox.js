@@ -220,10 +220,18 @@ async function sendLiveRequest() {
       respVerify.textContent = `XSD-Verified ${data.iso20022Version}`;
       respBody.textContent = `/* ISO 8583 Wire Frame */\n${data.iso8583Wire}\n\n/* Generated ISO 20022 pacs.008 XML */\n${data.iso20022Xml}`;
     } else {
+      const resp = data.response ?? data;
+      const refId = resp?.uetr || resp?.transferId || data?.uetr || data?.transferId || "";
+      const finalState = resp?.finalStatus || resp?.status || data?.finalStatus || data?.status || "";
+      const parts = [`HTTP ${res.status}`];
+      if (finalState) parts.push(String(finalState));
+      if (refId) parts.push(`Ref: ${refId}`);
+      parts.push(`${data.elapsedMs ?? 0} ms`);
+      respStatus.textContent = parts.join(" · ");
       respVerify.textContent = data.verifiedBy ? `${data.transport} · ${data.verifiedBy} Verified` : "";
-      respBody.textContent = JSON.stringify(data.response ?? data, null, 2);
+      respBody.textContent = JSON.stringify(resp, null, 2);
       if (selectedItem.id === "send-payment" || selectedItem.id === "send-ghana-card") {
-        loadSandboxInfo();
+        loadSandboxInfo(true);
       }
     }
   } catch (err) {
@@ -237,7 +245,7 @@ async function sendLiveRequest() {
   }
 }
 
-async function loadSandboxInfo() {
+async function loadSandboxInfo(preserveResponse = false) {
   const dot = document.getElementById("status-dot");
   const label = document.getElementById("status-label");
   const totalEl = document.getElementById("metric-total");
@@ -272,7 +280,11 @@ async function loadSandboxInfo() {
       );
       tbody.append(tr);
     }
-    renderPanel();
+    if (!preserveResponse) {
+      renderPanel();
+    } else {
+      renderSnippet();
+    }
   } catch {
     label.textContent = "Switch status unavailable";
   }
