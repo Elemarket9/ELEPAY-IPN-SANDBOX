@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>ELEPAY-IPN Open Sandbox — Institutions, Developers &amp; Security Researchers</title>
+  <title>ELEPAY-IPN Developer Sandbox — Interactive API Explorer &amp; Institutions Hub</title>
   <link rel="stylesheet" href="/sandbox.css">
 </head>
 <body>
@@ -12,15 +12,16 @@
       <div class="brand">
         <span class="brand-mark">EP</span>
         <div>
-          <div class="brand-title">ELEPAY-IPN <span class="badge">OPEN SANDBOX</span></div>
+          <div class="brand-title">ELEPAY-IPN <span class="badge">DEVELOPER SANDBOX</span></div>
           <div class="brand-sub">Instant Payment Network · ISO 20022 &amp; ISO 8583 · Post-Quantum Hybrid Clearing</div>
         </div>
       </div>
       <nav class="nav">
+        <a href="#explorer">API Explorer</a>
         <a href="#institutions">Institutions</a>
-        <a href="#connect">How to Connect</a>
-        <a href="#api">API &amp; ISO</a>
-        <a href="#security">Security Challenge</a>
+        <a href="#connect">Connect</a>
+        <a href="#security">Red Team</a>
+        <a class="btn btn-secondary" href="/api/sandbox/postman-collection.json">Postman JSON ↓</a>
         <a class="btn btn-primary" href="/portal">Open Live Portal →</a>
       </nav>
     </div>
@@ -31,16 +32,16 @@
       <div class="container">
         <div class="hero-grid">
           <div>
-            <p class="eyebrow">PUBLIC INTEROPERABILITY &amp; SECURITY SANDBOX</p>
+            <p class="eyebrow">OPEN INTEROPERABILITY &amp; SECURITY SANDBOX</p>
             <h1>Test instant interbank clearing with <span id="hero-total">100 Billion GHS</span> in signed test liquidity.</h1>
             <p class="lead">
-              Built for commercial banks, mobile money operators, savings &amp; loans, payment engineers, and security researchers.
-              Run real TLS 1.3 mTLS connections, dual ML-DSA-65 + ECDSA P-256 signatures, ISO 20022 &amp; ISO 8583 clearing, and live witness tamper detection.
+              Try live signed API calls directly from your browser, translate ISO 8583 into XSD-verified ISO 20022 XML,
+              download the Postman collection, or connect your bank or mobile money switch over TLS 1.3 mTLS.
             </p>
             <div class="hero-actions">
-              <a class="btn btn-primary" href="/portal">Launch Live Institutional Portal</a>
-              <a class="btn btn-secondary" href="#connect">Read Connection Guide</a>
-              <a class="btn btn-ghost" href="https://github.com/Elemarket9/ELEPAY-IPN-SANDBOX" target="_blank" rel="noopener noreferrer">GitHub Sandbox Repo ↗</a>
+              <a class="btn btn-primary" href="#explorer">Try Live APIs Now</a>
+              <a class="btn btn-secondary" href="/portal">Open Institutional Portal</a>
+              <a class="btn btn-ghost" href="/api/sandbox/postman-collection.json">Download Postman Collection</a>
             </div>
           </div>
           <div class="status-card">
@@ -49,7 +50,7 @@
               <strong id="status-label">Checking live switch…</strong>
             </div>
             <dl class="metrics">
-              <div><dt>Environment</dt><dd id="metric-env">Open Sandbox (Test Only)</dd></div>
+              <div><dt>Environment</dt><dd>Open Sandbox (Test Only)</dd></div>
               <div><dt>Total Signed Liquidity</dt><dd id="metric-total">—</dd></div>
               <div><dt>Active Test Institutions</dt><dd id="metric-count">—</dd></div>
               <div><dt>Transport Security</dt><dd>TLS 1.3 Mutual TLS (mTLS)</dd></div>
@@ -61,11 +62,76 @@
       </div>
     </section>
 
-    <section id="institutions" class="section">
+    <section id="explorer" class="section">
       <div class="container">
-        <h2>Live Sandbox Institutions &amp; Gateways</h2>
+        <div class="section-head">
+          <div>
+            <h2>Interactive API Collections &amp; Try-It Console</h2>
+            <p class="section-intro">
+              Select any API on the left and click <strong>Send Live Request</strong>. Your browser calls this sandbox server over HTTPS, which signs the request with ephemeral <code>ML-DSA-65 + ECDSA P-256</code> keys over real TLS 1.3 mTLS against the live switch.
+            </p>
+          </div>
+        </div>
+
+        <div class="explorer-shell">
+          <aside class="api-sidebar" id="api-sidebar" aria-label="API Collections"></aside>
+
+          <div class="api-panel">
+            <div class="api-header">
+              <div class="api-title-row">
+                <span class="method-badge" id="api-method">GET</span>
+                <code class="api-path" id="api-path">/v1/liquidity</code>
+                <span class="live-pill" id="api-live-pill">LIVE TRY-IT</span>
+              </div>
+              <h3 id="api-name">Get Settlement Liquidity</h3>
+              <p class="muted" id="api-desc"></p>
+            </div>
+
+            <div class="iso-form" id="iso-form" hidden>
+              <div class="form-grid">
+                <label>Sender ID<input id="f-sender" value="BANK-ALPHA"></label>
+                <label>Receiver ID<input id="f-receiver" value="WALLET-GAMMA"></label>
+                <label>Amount (GHS)<input id="f-amount" value="250.75"></label>
+                <label>Debtor Account<input id="f-from" value="ACCT-001001"></label>
+                <label>Creditor Account / MSISDN<input id="f-to" value="233240000001"></label>
+              </div>
+            </div>
+
+            <div class="try-bar">
+              <button class="btn btn-primary" id="btn-send" type="button">Send Live Request</button>
+              <span class="try-meta" id="try-meta"></span>
+            </div>
+
+            <div class="response-box" id="response-box" hidden>
+              <div class="response-head">
+                <strong id="resp-status">HTTP 200</strong>
+                <span class="muted" id="resp-verify"></span>
+              </div>
+              <pre><code id="resp-body"></code></pre>
+            </div>
+
+            <div class="code-box">
+              <div class="code-tabs">
+                <div class="tab-group" id="code-tabs">
+                  <button type="button" class="tab active" data-lang="curl">cURL</button>
+                  <button type="button" class="tab" data-lang="node">Node.js</button>
+                  <button type="button" class="tab" data-lang="python">Python</button>
+                  <button type="button" class="tab" data-lang="java">Java</button>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" id="btn-copy">Copy snippet</button>
+              </div>
+              <pre><code id="code-snippet"></code></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="institutions" class="section alt">
+      <div class="container">
+        <h2>Live Sandbox Institutions &amp; mTLS Gateways</h2>
         <p class="section-intro">
-          Each institution runs its own isolated clearing worker and dedicated TLS 1.3 mTLS gateway. Every cedi of opening liquidity is backed by a cryptographically signed settlement-agent funding instruction verified by the independent witness.
+          Each institution runs its own isolated clearing worker and dedicated TLS 1.3 mTLS gateway. Every cedi is backed by a settlement-agent signed funding instruction verified by the independent witness.
         </p>
         <div class="table-wrap">
           <table>
@@ -86,89 +152,24 @@
       </div>
     </section>
 
-    <section id="connect" class="section alt">
+    <section id="connect" class="section">
       <div class="container">
-        <h2>How Institutions &amp; Developers Connect</h2>
+        <h2>Sandbox vs. Production Onboarding</h2>
         <div class="steps-grid">
           <article class="card">
-            <span class="step-num">01</span>
-            <h3>Mutual TLS 1.3 Transport</h3>
-            <p>
-              Every participant gateway enforces strict <strong>TLS 1.3 mTLS</strong>. Unauthenticated HTTPS requests are rejected at the TLS handshake.
-              Client certificates must bind the participant identity in the Subject Alternative Name:
-            </p>
-            <pre><code>SAN = URI:urn:elepay:participant:&lt;PARTICIPANT_ID&gt;
-EKU = clientAuth</code></pre>
-          </article>
-
-          <article class="card">
-            <span class="step-num">02</span>
-            <h3>Hybrid Payload Signatures</h3>
-            <p>
-              Every API request must carry dual signatures — <strong>ML-DSA-65</strong> (post-quantum) and <strong>ECDSA P-256</strong> — over the canonical signing domain, with public keys attested by the sandbox Scheme Authority.
-            </p>
-            <pre><code>X-IPN-Participant: BANK-ALPHA
-X-IPN-Key-Id: sandbox-1
-X-IPN-Operation: pacs.008
-X-IPN-Request-Id: &lt;canonical-uuid&gt;
-X-IPN-Timestamp: &lt;ISO-8601-UTC&gt;
-X-IPN-Sig-PQ: &lt;base64 ML-DSA-65&gt;
-X-IPN-Sig-EC: &lt;base64 ECDSA-P384&gt;</code></pre>
-          </article>
-
-          <article class="card">
-            <span class="step-num">03</span>
-            <h3>Verify Gateway Responses</h3>
-            <p>
-              The switch signs every HTTP reply with its own ML-DSA-65 + ECDSA P-384 response key. Never trust an unsigned response, and never treat <code>202 Accepted</code> (transport admission) as financial finality — always check <code>/v1/finality</code> or <code>/v1/settlement-proof</code>.
-            </p>
-          </article>
-
-          <article class="card">
-            <span class="step-num">04</span>
-            <h3>Self-Host Your Own Sandbox Node</h3>
-            <p>
-              Want full root control, custom participant rosters, or direct access to ephemeral test keystores? Spin up an identical 100B GHS sandbox in 2 minutes:
-            </p>
+            <span class="step-num">SANDBOX</span>
+            <h3>Instant Self-Service Testing</h3>
+            <p>Use the interactive <strong>API Explorer</strong> above immediately, download the Postman collection, or clone the open sandbox repo to spin up your own 100B GHS switch in 2 minutes.</p>
             <pre><code>git clone https://github.com/Elemarket9/ELEPAY-IPN-SANDBOX.git
 cd ELEPAY-IPN-SANDBOX
 cp sandbox/sandbox.env.example sandbox/sandbox.env
-./sandbox/bootstrap-sandbox.sh --env sandbox/sandbox.env --daemon
-./sandbox/security-challenge.sh</code></pre>
+./sandbox/bootstrap-sandbox.sh --env sandbox/sandbox.env --daemon</code></pre>
           </article>
-        </div>
-      </div>
-    </section>
-
-    <section id="api" class="section">
-      <div class="container">
-        <h2>Supported Protocols, ISO 20022 &amp; ISO 8583</h2>
-        <div class="two-col">
-          <div class="card">
-            <h3>Native ISO 20022 Operations (<code>POST /v1/messages</code>)</h3>
-            <ul class="clean-list">
-              <li><code>pacs.008</code> — FI-to-FI Customer Credit Transfer</li>
-              <li><code>pacs.002</code> — Payment Status Report (Accept / Reject)</li>
-              <li><code>pacs.004</code> — Payment Return</li>
-              <li><code>pacs.028</code> — FI-to-FI Payment Status Request</li>
-              <li><code>camt.056</code> — FI-to-FI Payment Cancellation / Recall Request</li>
-              <li><code>camt.029</code> — Resolution of Investigation</li>
-              <li><code>pain.013</code> — Creditor Payment Activation Request (RTP)</li>
-              <li><code>pain.014</code> — Creditor Payment Activation Status Report</li>
-            </ul>
-          </div>
-          <div class="card">
-            <h3>ISO 8583 Bridge &amp; Core Endpoints</h3>
-            <ul class="clean-list">
-              <li><strong>ISO 8583 ↔ ISO 20022 Translator:</strong> <code>0200</code>↔<code>pacs.008</code>, <code>0210</code>↔<code>pacs.002</code>, <code>0420</code>/<code>0400</code>↔<code>pacs.004</code>, <code>0100</code>↔<code>pacs.028</code></li>
-              <li><code>GET /v1/liquidity</code> — Signed real-time settlement position</li>
-              <li><code>GET /v1/participants</code> — Verified institution directory</li>
-              <li><code>POST /v1/cop/request</code> — Confirmation of Payee (name enquiry)</li>
-              <li><code>GET /v1/events</code> — Cursor-paginated participant event stream</li>
-              <li><code>POST /v1/finality</code> &amp; <code>POST /v1/settlement-proof</code> — Cryptographic finality &amp; settlement proof</li>
-              <li><code>POST /v1/claims/*</code> — Cross-scheme claim lookup, redemption, credit &amp; non-credit closure</li>
-            </ul>
-          </div>
+          <article class="card">
+            <span class="step-num">PRODUCTION</span>
+            <h3>Vetted Institutional mTLS Onboarding</h3>
+            <p>Production enforces strict KYC, hardware-backed signing keys (HSM/PKCS#11), scheme-authority attestations, dual maker-checker governance, and <code>SAN = URI:urn:elepay:participant:&lt;ID&gt;</code> mTLS pinning. Zero keys are ever auto-generated over public APIs in production.</p>
+          </article>
         </div>
       </div>
     </section>
@@ -177,25 +178,24 @@ cp sandbox/sandbox.env.example sandbox/sandbox.env
       <div class="container">
         <h2>Security Researchers &amp; Red-Team Challenge</h2>
         <p class="section-intro">
-          Security researchers are invited to test the cryptographic, isolation, and conservation guarantees of this sandbox.
-          <strong>All funds are test-only and all keys are ephemeral.</strong> Zero production credentials exist on this host.
+          All funds on this host are test-only and all keys are ephemeral. Try to break these 4 invariants:
         </p>
         <div class="steps-grid">
           <article class="card">
             <h3>1. Double-Entry Conservation</h3>
-            <p>Attempt to create or destroy even <code>0.0001 GHS</code> across striped positions, holds, returns, or claims without <code>operator audit</code> or the independent <code>witness</code> flagging it.</p>
+            <p>Attempt to create or destroy even <code>0.0001 GHS</code> without <code>operator audit</code> or the independent <code>witness</code> flagging it.</p>
           </article>
           <article class="card">
             <h3>2. mTLS &amp; Hybrid Signature Binding</h3>
-            <p>Attempt to bypass TLS 1.3 client certificate pinning or forge/strip either the ML-DSA-65 or ECDSA P-384 signature on any gateway endpoint.</p>
+            <p>Attempt to bypass TLS 1.3 client cert pinning or strip/forge either <code>ML-DSA-65</code> or <code>ECDSA P-256</code> on any gateway endpoint.</p>
           </article>
           <article class="card">
             <h3>3. Cross-Participant Isolation</h3>
-            <p>Attempt to read liquidity, events, or initiate debits on behalf of another participant (e.g., calling as <code>BANK-ALPHA</code> targeting <code>WALLET-GAMMA</code>).</p>
+            <p>Attempt to read liquidity, events, or debit funds belonging to another participant.</p>
           </article>
           <article class="card">
-            <h3>4. Independent Witness Tamper Detection</h3>
-            <p>Even if a rogue DBA disables database triggers and mutates opening balances directly in PostgreSQL, the out-of-band <code>witness</code> detects <code>UNBACKED_OPENING</code> and automatically pauses the compromised participant.</p>
+            <h3>4. Witness Tamper Detection</h3>
+            <p>Even a rogue DBA disabling SQL triggers and mutating balances is caught by the out-of-band <code>witness</code>, which raises <code>UNBACKED_OPENING</code> and pauses the participant.</p>
           </article>
         </div>
       </div>
@@ -208,6 +208,7 @@ cp sandbox/sandbox.env.example sandbox/sandbox.env
       <div>
         <a href="/portal">Live Institutional Portal</a> ·
         <a href="/api/sandbox/info">Sandbox Info JSON</a> ·
+        <a href="/api/sandbox/postman-collection.json">Postman Collection</a> ·
         <a href="https://github.com/Elemarket9/ELEPAY-IPN-SANDBOX" target="_blank" rel="noopener noreferrer">GitHub</a>
       </div>
     </div>
