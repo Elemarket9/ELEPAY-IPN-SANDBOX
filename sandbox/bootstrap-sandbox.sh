@@ -227,6 +227,7 @@ for entry in "${ENTRIES[@]}"; do
     IPN_DB_URL="$DB_URL" IPN_DB_USER=ipn_app \
     java -Xmx"$SANDBOX_JVM_XMX" -jar "$JAR" clearing "$pid"
   start_role "gateway-$slug" \
+    IPN_GATEWAY_BIND="${SANDBOX_GATEWAY_BIND:-0.0.0.0}" \
     IPN_GATEWAY_DB_URL="$DB_URL" IPN_GATEWAY_DB_USER="sbx_gw_$slug" IPN_GATEWAY_DB_PASSWORD="$DB_PASS" \
     IPN_TLS_KEYSTORE="$KEYS_DIR/server.p12" \
     IPN_TLS_TRUSTSTORE="$KEYS_DIR/gateway-trust-$slug.p12" \

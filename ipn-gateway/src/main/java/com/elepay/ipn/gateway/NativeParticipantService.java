@@ -24,7 +24,11 @@ public final class NativeParticipantService {
         if(args.length!=2)throw new IllegalArgumentException("Usage: NativeParticipantService PARTICIPANT PORT");
         String actor=args[0];ParticipantProtocol.validateActor(actor);
         int port=Integer.parseInt(args[1]);if(port<1024||port>65535)throw new IllegalArgumentException("port");
-        runGateway(actor,new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(),port));
+        String bindHost=System.getenv("IPN_GATEWAY_BIND");
+        var bindAddr=(bindHost==null||bindHost.isBlank())
+            ? new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(),port)
+            : new java.net.InetSocketAddress(bindHost.trim(),port);
+        runGateway(actor,bindAddr);
     }
 
     /** Both entry points use the same bounded resources and initialization order. */

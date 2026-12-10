@@ -47,7 +47,12 @@ public final class SandboxKeygen {
         String dbPass = Base64.getUrlEncoder().withoutPadding().encodeToString(dbPassBytes);
         writeOwnerOnly(outDir.resolve("db.pass"), dbPass.getBytes(StandardCharsets.US_ASCII));
 
-        generateCert(outDir, "server", "SAN=DNS:" + tlsHost + ",IP:" + tlsIp, "EKU=serverAuth", storePass, validDays);
+        var sans = new java.util.LinkedHashSet<String>();
+        sans.add("DNS:localhost");
+        sans.add("IP:127.0.0.1");
+        if (!tlsHost.isBlank()) sans.add("DNS:" + tlsHost);
+        if (!tlsIp.isBlank()) sans.add("IP:" + tlsIp);
+        generateCert(outDir, "server", "SAN=" + String.join(",", sans), "EKU=serverAuth", storePass, validDays);
         exportTrust(outDir, "client-trust", "server", storePass);
 
         StringBuilder sql = new StringBuilder();
