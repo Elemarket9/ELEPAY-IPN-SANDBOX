@@ -494,8 +494,11 @@ public final class SandboxPortal {
                 Thread.sleep(POLL_MS);
             }
             long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+            String trimmedStatus = statusBody.trim();
+            String safeSwitchResponse = (trimmedStatus.startsWith("{") && trimmedStatus.endsWith("}"))
+                ? trimmedStatus : quote(statusBody);
             return "{\"httpStatus\":200,\"operation\":\"security-unsigned-branch\",\"transport\":\"TLS 1.3 mTLS\",\"verifiedBy\":\"ML-DSA-65 + ECDSA-P256\",\"elapsedMs\":" + elapsedMs +
-                ",\"response\":{\"uetr\":" + quote(uetr.toString()) + ",\"attack\":\"BRANCH Ghana Card claim without IVSP signature\",\"verdict\":\"BLOCKED_BEFORE_FUNDS_MOVED\",\"switchResponse\":" + statusBody + "}}";
+                ",\"response\":{\"uetr\":" + quote(uetr.toString()) + ",\"attack\":\"BRANCH Ghana Card claim without IVSP signature\",\"verdict\":\"BLOCKED_BEFORE_FUNDS_MOVED\",\"switchResponse\":" + safeSwitchResponse + "}}";
         }
 
         // 3. Poll until PDNG (reserved in sender's position)

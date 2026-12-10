@@ -222,7 +222,7 @@ async function sendLiveRequest() {
     } else {
       const resp = data.response ?? data;
       const refId = resp?.uetr || resp?.transferId || data?.uetr || data?.transferId || "";
-      const finalState = resp?.finalStatus || resp?.status || data?.finalStatus || data?.status || "";
+      const finalState = resp?.clearingStatus || resp?.verdict || resp?.finalStatus || resp?.status || data?.finalStatus || data?.status || "";
       const parts = [`HTTP ${res.status}`];
       if (finalState) parts.push(String(finalState));
       if (refId) parts.push(`Ref: ${refId}`);
@@ -230,7 +230,7 @@ async function sendLiveRequest() {
       respStatus.textContent = parts.join(" · ");
       respVerify.textContent = data.verifiedBy ? `${data.transport} · ${data.verifiedBy} Verified` : "";
       respBody.textContent = JSON.stringify(resp, null, 2);
-      if (selectedItem.id === "send-payment" || selectedItem.id === "send-ghana-card") {
+      if (selectedItem.id === "send-payment" || selectedItem.id === "send-ghana-card" || selectedItem.id === "test-unsigned-branch") {
         loadSandboxInfo(true);
       }
     }
